@@ -29,7 +29,7 @@ jobs:
       contents: read
     strategy:
       matrix:
-        go-version: ["1.26"]
+        go-version: ["1.27.4"]
 
     steps:
       - name: Checkout code
@@ -53,7 +53,7 @@ jobs:
         run: go test -count=3 ./...
 
       - name: Upload coverage
-        if: matrix.go-version == '1.26'
+        if: matrix.go-version == '1.27.4'
         uses: actions/upload-artifact@v4
         with:
           name: coverage
@@ -71,7 +71,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27.4"
 
       - name: Run golangci-lint
         # v6 was the first release to drop the default `github-actions` output
@@ -107,7 +107,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27.4"
 
       - name: Build
         run: go build -o minesweep ./cmd/minesweep
@@ -131,7 +131,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27.4"
 
       - name: Build
         run: go build -o minesweep ./cmd/minesweep
@@ -164,7 +164,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27.4"
 
       # `go mod tidy` used to run as a goreleaser before-hook, on the release
       # path: it could add or upgrade dependencies as part of producing a
