@@ -92,7 +92,7 @@ jobs:
           # action builds the `goinstall` argument itself without the major
           # version suffix, so `goinstall` cannot resolve any v2 release:
           #   invalid version: unknown revision cmd/golangci-lint/v2.1.6
-          version: v2.13.1
+          version: v2.15.0
 
   build:
     name: Build (Linux)
