@@ -156,3 +156,38 @@ func TestOrdinaryRustProjectIdentifiersAreNotGCPProjectID(t *testing.T) {
 		}
 	}
 }
+
+// STRM-773: after STRM-723 removed the keyword/type false positives, the hits
+// left on chaos-control's store.rs were Rust field values. The value must be a
+// complete token: truncating `project.clone()` to its first segment reported a
+// project ID that does not exist.
+func TestRustProjectFieldExpressionsAreNotGCPProjectID(t *testing.T) {
+	body := "OpenError::Sqlite(source) => OpenError::Project {\n" +
+		"    project: project.clone(),\n" +
+		"    path: ws_path.clone(),\n" +
+		"    source,\n" +
+		"},\n" +
+		"let name = project_id;\n"
+
+	for _, f := range scanText(t, "store.rs", body) {
+		if f.RuleID == "gcp-project-id" {
+			t.Fatalf("Rust field expression flagged as gcp-project-id: %+v", f)
+		}
+	}
+}
+
+// The delimiter bound must not cost real coverage: unquoted YAML/env values are
+// how project IDs are usually written outside JSON.
+func TestUnquotedProjectAssignmentIsStillGCPProjectID(t *testing.T) {
+	body := "project: my-gcp-project-1\n"
+
+	found := false
+	for _, f := range scanText(t, "app.yaml", body) {
+		if f.RuleID == "gcp-project-id" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("unquoted YAML project ID must still be flagged as gcp-project-id")
+	}
+}

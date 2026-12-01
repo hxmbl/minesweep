@@ -39,6 +39,14 @@ rules:
       # `\b` bounds the keyword so ordinary identifiers containing "project"
       # (`by_project`, `channel_project`) don't match; case-insensitivity applies
       # to the keyword only — a GCP project ID is lowercase. (STRM-723 / STRM-668.)
-      - regex: '\b(?i:(?:gcp_project|google_project|project))\b[ \t]*[:=][ \t]*["\x27]?([a-z][a-z0-9\-]{4,28}[a-z0-9])["\x27]?'
+      #
+      # The value must end at a real delimiter (quote, whitespace, comma,
+      # semicolon, closing bracket, or end of input), not just stop matching.
+      # Without that bound the pattern reports the first six-plus lowercase
+      # characters of whatever follows, so a Rust field value such as
+      # `project: project.clone()` was reported as the project ID "project".
+      # Greedy values still backtrack to shorter IDs, but only when a delimiter
+      # actually follows them. (STRM-773.)
+      - regex: '\b(?i:(?:gcp_project|google_project|project))\b[ \t]*[:=][ \t]*["\x27]?([a-z][a-z0-9\-]{4,28}[a-z0-9])(?:["\x27]|[\s,;}\])]|$)'
         confidence: 0.60
         capture_group: 1
