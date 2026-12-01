@@ -2,6 +2,7 @@ package detectors
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"minesweep/filesystem"
@@ -202,6 +203,97 @@ func TestEntropyDetectorSourceLine(t *testing.T) {
 		}
 	}
 	t.Fatal("finding not found")
+}
+
+func TestEntropyDetectorSkipsPrivateKeyBlocks(t *testing.T) {
+	d := NewEntropyDetector()
+
+	high := "aB3dE5gH7jK9mN1pQ3sT5vW8yA2cE4fG6hI0kL2mN4"
+	content := strings.Join([]string{
+		"before = " + high,                    // 1: outside, must be reported
+		"-----BEGIN OPENSSH PRIVATE KEY-----", // 2: block opens
+		high,                                  // 3: body, must be skipped
+		high,                                  // 4: body, must be skipped
+		"-----END OPENSSH PRIVATE KEY-----",   // 5: block closes
+		"after = " + high,                     // 6: outside again, must be reported
+		"",
+	}, "\n")
+	file := &filesystem.File{Path: "id_ed25519", Content: []byte(content)}
+
+	var got []int
+	for _, f := range d.Detect(file) {
+		if f.Value == high {
+			got = append(got, f.Line)
+		}
+	}
+	if len(got) != 2 || got[0] != 1 || got[1] != 6 {
+		t.Fatalf("expected findings on lines 1 and 6 only, got %v", got)
+	}
+}
+
+func TestEntropyDetectorSkipsAllPrivateKeyArmor(t *testing.T) {
+	high := "aB3dE5gH7jK9mN1pQ3sT5vW8yA2cE4fG6hI0kL2mN4"
+	for _, header := range []string{
+		"-----BEGIN PRIVATE KEY-----",
+		"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+		"-----BEGIN RSA PRIVATE KEY-----",
+		"-----BEGIN EC PRIVATE KEY-----",
+		"-----BEGIN OPENSSH PRIVATE KEY-----",
+	} {
+		t.Run(header, func(t *testing.T) {
+			end := strings.Replace(header, "BEGIN", "END", 1)
+			body := header + "\n" + high + "\n" + high + "\n" + end + "\n"
+			file := &filesystem.File{Path: "key.pem", Content: []byte(body)}
+			if got := NewEntropyDetector().Detect(file); len(got) != 0 {
+				t.Fatalf("expected no entropy findings inside %q, got %v", header, got)
+			}
+		})
+	}
+}
+
+// STRM-720: the entropy walker used to claim per-file budget for every body
+// line before the engine deduplicated them, so a large key could exhaust the
+// budget and starve the structured private-key detection. Skipped lines must
+// not touch the budget at all.
+func TestEntropyDetectorDoesNotSpendBudgetOnPrivateKeyBlocks(t *testing.T) {
+	high := "aB3dE5gH7jK9mN1pQ3sT5vW8yA2cE4fG6hI0kL2mN4"
+	lines := []string{"-----BEGIN RSA PRIVATE KEY-----"}
+	for i := 0; i < 10; i++ {
+		lines = append(lines, high)
+	}
+	lines = append(lines, "-----END RSA PRIVATE KEY-----", "")
+	file := &filesystem.File{Path: "key.pem", Content: []byte(strings.Join(lines, "\n"))}
+	file.SetFindingBudget(1)
+
+	if got := NewEntropyDetector().Detect(file); len(got) != 0 {
+		t.Fatalf("expected no findings from key body, got %v", got)
+	}
+	if file.FindingBudgetHit {
+		t.Error("key-body lines must not claim the finding budget")
+	}
+	if file.RemainingFindingBudget() != 1 {
+		t.Errorf("remaining budget = %d, want 1", file.RemainingFindingBudget())
+	}
+}
+
+// A block can also arrive as one escaped line, as YAML/JSON keys usually do.
+// It must be skipped without leaving the walker stuck inside a block that
+// already closed on the same line.
+func TestEntropyDetectorSkipsSingleLinePrivateKey(t *testing.T) {
+	high := "aB3dE5gH7jK9mN1pQ3sT5vW8yA2cE4fG6hI0kL2mN4"
+	line := `private_key: "-----BEGIN RSA PRIVATE KEY-----\n` + high + `\n-----END RSA PRIVATE KEY-----\n"` + "\n"
+	after := "after = " + high + "\n"
+
+	file := &filesystem.File{Path: "config.yml", Content: []byte(line + after)}
+	results := NewEntropyDetector().Detect(file)
+	for _, f := range results {
+		if f.Value == high && f.Line == 1 {
+			t.Fatalf("single-line private key was scanned: %v", f)
+		}
+	}
+	if len(results) != 1 || results[0].Line != 2 {
+		t.Fatalf("expected only the finding after the key, got %v", results)
+	}
 }
 
 func TestEntropyDetectorKeywordIsCandidateLocal(t *testing.T) {
