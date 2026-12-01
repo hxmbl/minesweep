@@ -120,6 +120,24 @@ func (d *EntropyDetector) Name() string {
 
 var extractStringsRe = regexp.MustCompile(`[A-Za-z0-9\-_+=/]{20,}`)
 
+// An armored private-key block is one secret spread across many high-entropy
+// lines. The structured private-key rules already report the block once, at
+// critical severity; scanning its body for entropy adds only duplicates, and
+// those duplicates are dropped too late to matter: dedup runs after every
+// detector has finished (engine.dedupFindings), while ClaimFinding runs during
+// detection. A large key can therefore spend the per-file finding budget on
+// findings that are discarded, crowding out the structured detections that
+// would have survived. Skip the whole block here, before any candidate reaches
+// ClaimFinding. Certificate blocks are deliberately not covered: public
+// certificate bodies are not secrets.
+var (
+	pemPrivateKeyBeginRe = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	pemPrivateKeyEndRe   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+
+	pemArmorBegin = []byte("-----BEGIN ")
+	pemArmorEnd   = []byte("-----END ")
+)
+
 // definitionKeywords introduce a name rather than a value. A candidate that
 // follows one is being defined, whatever its entropy.
 var definitionKeywords = []string{
@@ -205,6 +223,7 @@ func (d *EntropyDetector) Detect(file *filesystem.File) []findings.Finding {
 
 	var fResults []findings.Finding
 	lineNum := 0
+	inPrivateKeyBlock := false
 	for rest := content; len(rest) > 0; {
 		var raw []byte
 		if idx := bytes.IndexByte(rest, '\n'); idx >= 0 {
@@ -214,9 +233,29 @@ func (d *EntropyDetector) Detect(file *filesystem.File) []findings.Finding {
 		}
 		lineNum++
 
+		trimmed := bytes.TrimSpace(raw)
+
+		// Inside an armored private-key block, consume lines until the END
+		// marker and report nothing from them — see the marker comment above.
+		if inPrivateKeyBlock {
+			if bytes.Contains(trimmed, pemArmorEnd) && pemPrivateKeyEndRe.Match(trimmed) {
+				inPrivateKeyBlock = false
+			}
+			continue
+		}
+		if bytes.Contains(trimmed, pemArmorBegin) && pemPrivateKeyBeginRe.Match(trimmed) {
+			// A whole block can sit on one line, commonly as an escaped value in
+			// YAML or JSON. Only enter block state if the closer comes later; a
+			// single-line block is already fully contained by this line.
+			beginAt := bytes.Index(trimmed, pemArmorBegin)
+			if endAt := bytes.Index(trimmed, pemArmorEnd); endAt < beginAt {
+				inPrivateKeyBlock = true
+			}
+			continue
+		}
+
 		// A line shorter than the minimum token length cannot contain a
 		// candidate word; skip before touching any regex.
-		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) < entropyMinWordLength {
 			continue
 		}
