@@ -85,7 +85,7 @@ type SARIFResult struct {
 	RuleID    string          `json:"ruleId"`
 	Level     string          `json:"level"`
 	Message   SARIFMessage    `json:"message"`
-	Locations []SARIFLocation `json:"locations"`
+	Locations []SARIFLocation `json:"locations,omitempty"`
 	RuleIndex *int            `json:"ruleIndex,omitempty"`
 }
 
@@ -155,17 +155,14 @@ func WriteSARIF(w io.Writer, report *findings.RiskReport, toolVersion string) er
 			Message: SARIFMessage{
 				Text: fmt.Sprintf("%s: %s (confidence: %.0f%%)", SanitizeTerminalInline(f.Type), SanitizeTerminalInline(f.Reason), f.Confidence*findings.ConfidenceScale),
 			},
-			Locations: []SARIFLocation{
-				{
-					PhysicalLocation: SARIFPhysicalLocation{
-						ArtifactLocation: SARIFArtifactLocation{URI: sarifURI(f.File)},
-						Region: SARIFRegion{
-							StartLine:   f.Line,
-							StartColumn: f.Column,
-						},
-					},
-				},
-			},
+		}
+		if f.ObjectID == "" {
+			result.Locations = []SARIFLocation{{PhysicalLocation: SARIFPhysicalLocation{
+				ArtifactLocation: SARIFArtifactLocation{URI: sarifURI(f.File)},
+				Region:           SARIFRegion{StartLine: f.Line, StartColumn: f.Column},
+			}}}
+		} else {
+			result.Message.Text += fmt.Sprintf(" (Git blob %s, line %d; no known path)", SanitizeTerminalInline(f.ObjectID), f.Line)
 		}
 		if idx, ok := rules[f.RuleID]; ok {
 			ruleIdx := idx

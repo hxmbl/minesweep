@@ -105,6 +105,9 @@ func main() {
 			if cfg.MinSeverity != "" && !findings.IsValidSeverity(cfg.MinSeverity) {
 				return fmt.Errorf("invalid --min-severity value %q (valid: info, low, medium, high, critical)", cfg.MinSeverity)
 			}
+			if cfg.IncludeResidualObjects && !cfg.HistoryMode {
+				return fmt.Errorf("--include-residual-objects requires --history")
+			}
 			if cfg.HistoryMode && (cfg.DiffMode || cfg.StagedOnly) {
 				return fmt.Errorf("--history scans all refs and cannot be combined with --diff or --staged")
 			}
@@ -157,7 +160,9 @@ func main() {
 	root.Flags().StringVarP(&cfg.MinSeverity, "min-severity", "", "", "Minimum severity to report (info, low, medium, high, critical)")
 	root.Flags().StringArrayVarP(&cfg.Tags, "tag", "t", nil, "Filter by tag (can be specified multiple times)")
 	root.Flags().BoolVarP(&cfg.DiffMode, "diff", "d", false, "Only scan files changed vs base branch")
-	root.Flags().BoolVarP(&cfg.HistoryMode, "history", "H", false, "Scan every unique blob across all git history")
+	root.Flags().BoolVarP(&cfg.HistoryMode, "history", "H", false, "Scan unique blobs reachable from all local Git refs")
+	root.Flags().BoolVar(&cfg.IncludeResidualObjects, "include-residual-objects", false,
+		"Also scan local Git blobs without a reachable path (requires --history at the repository root)")
 	root.Flags().StringVarP(&cfg.DiffBase, "diff-base", "", "main", "Base branch for diff comparison")
 	root.Flags().BoolVarP(&cfg.StagedOnly, "staged", "s", false, "Only scan git staged files")
 	root.Flags().StringVarP(&cfg.BaselineFile, "baseline", "b", "", "Baseline file to compare against (only report new findings)")

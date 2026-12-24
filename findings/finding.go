@@ -36,6 +36,8 @@ type Finding struct {
 	Action     Action   `yaml:"action" json:"action"`
 	Context    string   `yaml:"context,omitempty" json:"context,omitempty"`
 	SourceLine string   `yaml:"source_line,omitempty" json:"source_line,omitempty"`
+	// ObjectID identifies a residual Git blob without an attributable path.
+	ObjectID string `yaml:"object_id,omitempty" json:"object_id,omitempty"`
 	// History attribution (populated only in --history mode).
 	Commit        string `yaml:"commit,omitempty" json:"commit,omitempty"`
 	Author        string `yaml:"author,omitempty" json:"author,omitempty"`

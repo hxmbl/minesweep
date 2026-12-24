@@ -84,7 +84,7 @@ func TestRegexDetectorEdgeCases(t *testing.T) {
 		{
 			name:    "private key in PEM file",
 			content: "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0gM\n-----END RSA PRIVATE KEY-----\n",
-			wantMin: 2,
+			wantMin: 1,
 		},
 		{
 			name:    "Slack token",

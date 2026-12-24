@@ -184,6 +184,7 @@ func BuiltInRules() []Rule {
 	var out []Rule
 	out = append(out, NewDatabaseDetector().BuiltInRules()...)
 	out = append(out, NewOAuthDetector().BuiltInRules()...)
+	out = append(out, jsonPasswordRule())
 	out = append(out,
 		Rule{
 			ID: "entropy-high", Type: "entropy", Name: "High Entropy String",
@@ -235,13 +236,13 @@ func (d *RegexDetector) Detect(file *filesystem.File) []findings.Finding {
 	// time, by filesystem.File.MaxContentBytes (--max-file-size-mb), and a
 	// file that exceeds it is recorded as unreadable rather than half-scanned.
 
-	base := filepath.Base(file.Path)
+	base := filepath.Base(file.MatchPath())
 	var li *filesystem.LineIndex
 	for _, rule := range d.rules {
 		if !matchesFileFilter(rule.FileFilter, base) {
 			continue
 		}
-		if rule.PathRegex != nil && !rule.PathRegex.MatchString(file.Path) && !rule.PathRegex.MatchString(file.RelPath()) {
+		if rule.PathRegex != nil && !rule.PathRegex.MatchString(file.MatchPath()) && !rule.PathRegex.MatchString(file.RelPath()) {
 			continue
 		}
 		for _, pat := range rule.Patterns {

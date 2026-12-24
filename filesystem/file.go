@@ -29,14 +29,20 @@ const (
 )
 
 type File struct {
-	Path          string
-	Content       []byte
-	Size          int64
-	Mode          os.FileMode
-	IsSymlink     bool
-	SymlinkTarget string
-	IsBinary      bool
-	Hash          string
+	Path string
+	// OriginalPath is the unadorned path used for rules when Path is a history display label.
+	OriginalPath string
+	// UnattributedObject identifies local Git blobs without a known file path.
+	UnattributedObject bool
+	// WithholdEvidence prevents raw content from being attached to findings.
+	WithholdEvidence bool
+	Content          []byte
+	Size             int64
+	Mode             os.FileMode
+	IsSymlink        bool
+	SymlinkTarget    string
+	IsBinary         bool
+	Hash             string
 	// MaxContentBytes bounds how much content will be loaded. Zero means
 	// unlimited. Exceeding it is reported as an error, never as a silent
 	// truncation: a partly-scanned file is a false negative, and producing
@@ -482,6 +488,14 @@ func (f *File) SetFindingBudget(n int) {
 	f.budgetArmed = true
 }
 
+// MatchPath returns the path used for filename-sensitive detection.
+func (f *File) MatchPath() string {
+	if f.OriginalPath != "" {
+		return f.OriginalPath
+	}
+	return f.Path
+}
+
 // RelPath returns the file's path relative to the scan root, using forward
 // slashes, or the base name when the file is not under the root.
 //
@@ -491,6 +505,9 @@ func (f *File) SetFindingBudget(n int) {
 // silently inert and produced false positives the user believed were
 // suppressed.
 func (f *File) RelPath() string {
+	if f.OriginalPath != "" {
+		return filepath.ToSlash(f.OriginalPath)
+	}
 	if f.Root == "" {
 		// No root: a relative path is already the label a rule author would
 		// write an anchored regex against, so it is kept as-is.

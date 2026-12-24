@@ -2,6 +2,7 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -68,8 +69,8 @@ func resolveDiffBaseRef(top, base string) string {
 
 // GetDiffFiles returns the list of files changed between baseBranch and HEAD,
 // relative to the repository top-level directory. A local ref is preferred,
-// then origin/<base>. If neither resolves, the caller is warned and the whole
-// tree is scanned against the empty tree rather than silently changing scope.
+// then origin/<base>. If neither resolves, the caller is warned and the current
+// tree is scanned rather than silently changing scope.
 func GetDiffFiles(root string, baseBranch string) ([]string, error) {
 	if baseBranch == "" {
 		baseBranch = "main"
@@ -88,41 +89,70 @@ func GetDiffFiles(root string, baseBranch string) ([]string, error) {
 		return nil, fmt.Errorf("not a git repository: %s", root)
 	}
 
-	// `git diff <branch>...HEAD` exits 0 with EMPTY output when the base
-	// branch does not exist, silently scanning nothing; that default must be
-	// distinguishable from a real empty diff.
 	baseRef := resolveDiffBaseRef(top, sanitizedBranch)
-
-	var out []byte
 	if baseRef != "" {
-		// --diff-filter=ACMR, matching the staged path. A deletion (D) is a
-		// legitimate change with nothing left to scan, and including it made
-		// every PR that deleted a file fail: the path was in the list, the
-		// content fetch at HEAD failed, and the failure was reported as a path
-		// that "could not be read" — an incomplete scan, exit 2. A rename (R)
-		// is included because rename detection is on by default, and the entry
-		// git emits is the new path, which exists.
-		cmd := nameListCommand(top, "diff", "--name-only", "-z",
-			"--diff-filter=ACMR", baseRef+"...HEAD") //nolint:gosec // branch name sanitized by SanitizeBranchName
-		out, err = cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("git diff --name-only %q: %w", baseRef, err)
+		// Probe the merge base explicitly: status 1 distinguishes a missing
+		// boundary from other Git failures without matching localized stderr.
+		base, mergeErr := gitCmd(top, "merge-base", baseRef, "HEAD").Output()
+		if mergeErr == nil {
+			sha := strings.TrimSpace(string(base))
+			if !ValidSHA(sha) {
+				return nil, fmt.Errorf("git merge-base returned an invalid object ID")
+			}
+			// Include type changes and renames, but not deleted paths.
+			cmd := nameListCommand(top, "diff", "--name-only", "-z", "--diff-filter=ACMRT", sha, "HEAD")
+			out, err := cmd.Output()
+			if err != nil {
+				return nil, fmt.Errorf("git diff --name-only %q: %w", baseRef, err)
+			}
+			return parseNULFileList(out), nil
 		}
-	} else {
-		// No base branch exists locally or on origin (single-commit checkout,
-		// unborn main): diff from the empty tree so the whole HEAD is scanned
-		// as "changed". This is a real change of scope, so say so; the
-		// empty-tree object hash is a git constant.
-		fmt.Fprintf(os.Stderr, "minesweep: warning: diff base %q could not be resolved locally or on a remote; falling back to a full-repo scan against the empty tree\n", baseBranch)
-		const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-		cmd := nameListCommand(top, "diff", "--name-only", "-z", emptyTree, "HEAD")
-		out, err = cmd.Output()
+		var exitErr *exec.ExitError
+		if !errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1 {
+			return nil, fmt.Errorf("git merge-base %q: %w", baseRef, mergeErr)
+		}
+		shallow, err := IsShallow(top)
 		if err != nil {
-			return nil, fmt.Errorf("git diff --name-only %q: %w", sanitizedBranch, err)
+			return nil, err
+		}
+		if !shallow {
+			return nil, fmt.Errorf("no merge base with %q", baseRef)
+		}
+		fmt.Fprintf(os.Stderr, "minesweep: warning: merge base with %q is unavailable in this shallow checkout; falling back to a full-repo scan of HEAD\n", baseBranch)
+	} else {
+		fmt.Fprintf(os.Stderr, "minesweep: warning: diff base %q could not be resolved locally or on a remote; falling back to a full-repo scan of HEAD\n", baseBranch)
+	}
+	// Enumerate blobs at HEAD without assuming a particular object format or
+	// fetching. Gitlinks are not files and are not in this checkout's scope.
+	out, err := gitCmd(top, "ls-tree", "-rz", "--full-tree", "HEAD").Output()
+	if err != nil {
+		return nil, fmt.Errorf("list files at HEAD: %w", err)
+	}
+	var files []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		metadata, path, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(metadata)
+		if ok && len(fields) == 3 && fields[1] == "blob" {
+			files = append(files, path)
 		}
 	}
+	return files, nil
+}
 
-	return parseNULFileList(out), nil
+// IsShallow reports whether Git has deliberately omitted commit ancestry.
+func IsShallow(root string) (bool, error) {
+	out, err := gitCmd(root, "rev-parse", "--is-shallow-repository").Output()
+	if err != nil {
+		return false, fmt.Errorf("check shallow Git history: %w", err)
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("git returned an unknown shallow-repository state")
+	}
 }
 
 // nameListCommand builds a git invocation that lists paths NUL-separated and
@@ -140,6 +170,7 @@ func nameListCommand(dir string, args ...string) *exec.Cmd {
 	full := append([]string{"-c", "core.quotePath=false"}, args...)
 	cmd := exec.Command("git", full...) //nolint:gosec // fixed subcommands; branch names are sanitized, paths are NUL-split
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	return cmd
 }
 
@@ -156,7 +187,7 @@ func GetStagedFiles(root string) ([]string, error) {
 	// holding every byte of the secret, unchanged — was skipped entirely by
 	// --staged. R is now included; deletions still are not, because there is
 	// nothing left to scan.
-	cmd := nameListCommand(top, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
+	cmd := nameListCommand(top, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff --cached --name-only: %w", err)
@@ -203,8 +234,7 @@ func GetFileContent(root, path, rev string) ([]byte, error) {
 		return nil, fmt.Errorf("refusing index path outside the repository: %q", path)
 	}
 	show := rev + ":" + p
-	cmd := exec.Command("git", "show", show) //nolint:gosec // path and rev validated above; rev is a fixed internal value
-	cmd.Dir = top
+	cmd := gitCmd(top, "show", show)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("git show %s: %w", show, err)

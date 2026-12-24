@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,11 +38,13 @@ const DefaultMaxFindings = 25000
 // Reasons a scan may be incomplete. Every one of these must reach the report
 // and the exit code: a scan that did not finish must never read as clean.
 const (
-	ReasonMemoryLimit = "memory limit reached; scan stopped early"
-	ReasonFindingCap  = "finding cap reached; some findings were dropped"
-	ReasonFileBudget  = "a file produced more findings than its budget allowed"
-	ReasonWorkerPanic = "a detector panicked; files it had not reached were not scanned"
-	ReasonMaxFiles    = "max files limit reached; only part of the tree was scanned"
+	ReasonMemoryLimit    = "memory limit reached; scan stopped early"
+	ReasonFindingCap     = "finding cap reached; some findings were dropped"
+	ReasonFileBudget     = "a file produced more findings than its budget allowed"
+	ReasonWorkerPanic    = "a detector panicked; files it had not reached were not scanned"
+	ReasonMaxFiles       = "max files limit reached; only part of the tree was scanned"
+	ReasonShallowHistory = "shallow Git checkout; earlier commit history was not available"
+	ReasonOversizeObject = "one or more local Git blobs exceeded the configured size limit"
 	// ReasonUnreadable records paths the walk could not open. A path that could
 	// not be read was not inspected, so the scan does not know what it holds.
 	ReasonUnreadable = "one or more paths could not be read; their contents were not inspected"
@@ -75,6 +76,7 @@ type Config struct {
 	DiffBase                 string
 	StagedOnly               bool
 	HistoryMode              bool
+	IncludeResidualObjects   bool
 	BaselineFile             string
 	UpdateBaseline           bool
 	MinSeverity              string
@@ -283,6 +285,7 @@ func New(cfg Config) (*Engine, error) {
 		detectors.NewEntropyDetector(),
 		detectors.NewBase64DetectorWithRegex(regexDetector),
 		detectors.NewDatabaseDetector(),
+		detectors.JSONPasswordDetector{},
 		detectors.NewOAuthDetector(),
 	}
 
@@ -551,69 +554,39 @@ func trimToConfidenceCap(fs []findings.Finding, cap int) ([]findings.Finding, in
 	return out, len(fs) - cap
 }
 
-// dedupFindings removes duplicate findings, keeping the most informative copy.
-//
-// Two passes, because two different problems were being conflated:
-//
-//   - Identical location, rule and value: the same detector (or a decoded
-//     base64 wrapper) raising the same finding twice. Collapsed exactly.
-//   - Identical location and value under *different* rule IDs: two rule sets
-//     describing the same credential. A PostgreSQL URL matched both
-//     rules/database.yml's `postgres-connection-string` and the database
-//     detector's `postgresql_connection_string`, and because the rule ID was
-//     part of the key they were both reported — the same secret, the same
-//     line, twice, inflating the count, burning twice the finding budget and
-//     producing two CI annotations for one problem. The higher-confidence copy
-//     wins; ties break on rule ID so the choice is deterministic.
+// dedupFindings keeps one report per value at a location. An empty value
+// does not prove that two distinct rules are reporting the same thing.
 func dedupFindings(fs []findings.Finding) []findings.Finding {
-	exact := make(map[string]int, len(fs))
-	out := make([]findings.Finding, 0, len(fs))
-	for _, f := range fs {
-		key := f.File + "\x00" + strconv.Itoa(f.Line) + "\x00" + strconv.Itoa(f.Column) +
-			"\x00" + f.RuleID + "\x00" + f.Value
-		if _, ok := exact[key]; ok {
-			continue
-		}
-		exact[key] = len(out)
-		out = append(out, f)
-	}
-
 	type secretKey struct {
-		loc string
-		val string
+		file, value, rule string
+		line, column      int
 	}
-	best := make(map[secretKey]int, len(out))
-	kept := make([]findings.Finding, 0, len(out))
-	for _, f := range out {
-		k := secretKey{
-			loc: f.File + "\x00" + strconv.Itoa(f.Line) + "\x00" + strconv.Itoa(f.Column),
-			val: f.Value,
+	best := make(map[secretKey]int, len(fs))
+	kept := make([]findings.Finding, 0, len(fs))
+	for _, f := range fs {
+		key := secretKey{file: f.File, line: f.Line, column: f.Column, value: f.Value}
+		if f.Value == "" {
+			key.rule = f.RuleID
 		}
-		if idx, ok := best[k]; ok {
-			// Same secret, same place, possibly a different rule: keep the
-			// stronger single report.
+		if idx, ok := best[key]; ok {
 			if preferFinding(f, kept[idx]) {
 				kept[idx] = f
 			}
 			continue
 		}
-		best[k] = len(kept)
+		best[key] = len(kept)
 		kept = append(kept, f)
 	}
 	return kept
 }
 
-// preferFinding reports whether candidate should replace incumbent as the
-// representative of one secret at one location.
+// Never discard a stronger gate signal in favor of a weaker duplicate.
 func preferFinding(candidate, incumbent findings.Finding) bool {
+	if candidate.Severity != incumbent.Severity {
+		return candidate.Severity > incumbent.Severity
+	}
 	if candidate.Confidence != incumbent.Confidence {
 		return candidate.Confidence > incumbent.Confidence
-	}
-	// A rule-scoped policy or remediation keyed on the incumbent's ID would
-	// stop applying if the ID changed, so prefer the ID already chosen, and
-	// break any remaining tie on the ID itself for determinism.
-	if candidate.RuleID == incumbent.RuleID {
-		return false
 	}
 	return candidate.RuleID < incumbent.RuleID
 }
@@ -828,6 +801,9 @@ func (e *Engine) run(path string) (*findings.RiskReport, error) {
 		scope = path
 	}
 
+	if e.config.IncludeResidualObjects && (!e.config.HistoryMode || e.config.DiffMode || e.config.StagedOnly) {
+		return nil, fmt.Errorf("local object sweep requires history mode without diff or staged mode")
+	}
 	if e.config.DiffMode || e.config.StagedOnly {
 		return e.runScopedDiff(path, scope)
 	}
@@ -1025,7 +1001,17 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 	// filters are rooted there rather than at the requested scan path.
 	top := git.TopLevel(root)
 	if top == "" {
-		top = root
+		return nil, fmt.Errorf("not a Git repository: %s", root)
+	}
+	if e.config.IncludeResidualObjects && (scopeFile != "" || root != top) {
+		return nil, fmt.Errorf("--include-residual-objects requires the repository root: residual blobs have no paths")
+	}
+	shallow, err := git.IsShallow(top)
+	if err != nil {
+		return nil, err
+	}
+	if shallow {
+		e.noteIncomplete(ReasonShallowHistory)
 	}
 	checker, err := filesystem.NewSkipChecker(top, filesystem.WalkOption{
 		SkipExtensions:   e.config.SkipExtensions,
@@ -1041,6 +1027,13 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 	objects, err := git.ListHistoryObjects(root)
 	if err != nil {
 		return nil, fmt.Errorf("list history objects: %w", err)
+	}
+	if e.config.IncludeResidualObjects {
+		residual, err := git.ListResidualBlobs(top, objects)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, residual...)
 	}
 	if e.config.MaxFiles > 0 && len(objects) > e.config.MaxFiles {
 		// rev-list ordering is tied to git internals and unrelated to secret
@@ -1076,6 +1069,7 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 
 	files := make([]*filesystem.File, 0, len(objects))
 	displaySHA := make(map[string]string, len(objects))
+	residualSHAs := make(map[string]string)
 	// primaryFiltered records that the path git named for a blob is excluded by
 	// the filters. The blob is still scanned: git names each object exactly
 	// once, so that one arbitrary name is not evidence about the others, and
@@ -1088,6 +1082,21 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 	for _, obj := range objects {
 		obj := obj
 		if obj.Path == "" {
+			if !e.config.IncludeResidualObjects {
+				continue
+			}
+			display := "git-object:" + obj.SHA
+			if obj.Size > maxFileSize {
+				stats.Note(filesystem.SkipReasonLarge, display)
+				skippedOversize++
+				e.noteIncomplete(ReasonOversizeObject)
+				continue
+			}
+			bf := filesystem.NewBlobFile(display, obj.Size, func() ([]byte, error) { return fetcher.Fetch(obj.SHA) })
+			bf.MaxContentBytes = maxFileSize
+			bf.UnattributedObject = true
+			files = append(files, bf)
+			residualSHAs[display] = obj.SHA
 			continue
 		}
 		// Restrict to the requested scope. runDiff has always done this, so
@@ -1118,6 +1127,7 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 			return fetcher.Fetch(obj.SHA)
 		})
 		bf.MaxContentBytes = maxFileSize
+		bf.OriginalPath = obj.Path
 		files = append(files, bf)
 	}
 	if skippedOversize > 0 {
@@ -1127,6 +1137,9 @@ func (e *Engine) runHistory(root, scopeFile string) (*findings.RiskReport, error
 	}
 
 	allFindings := e.detectParallel(files)
+	for i := range allFindings {
+		allFindings[i].ObjectID = residualSHAs[allFindings[i].File]
+	}
 	attributed, infos := e.attributeHistory(root, allFindings, displaySHA)
 	expanded := e.expandHistoryPaths(root, attributed, displaySHA, infos, checker, scopeFile,
 		primaryFiltered, stats)
@@ -1430,7 +1443,7 @@ func (e *Engine) detect(file *filesystem.File, budget int) []findings.Finding {
 
 	if len(filtered) > 0 {
 		li := file.Lines()
-		if !e.config.DisableInlineSuppression && li != nil {
+		if !e.config.DisableInlineSuppression && !file.UnattributedObject && li != nil {
 			kept := findings.FilterInlineSuppressionsLines(filtered, li)
 			// A finding removed by an inline suppression is a coverage gap
 			// like any other: it was detected and then deliberately not
@@ -1464,6 +1477,9 @@ func (e *Engine) detect(file *filesystem.File, budget int) []findings.Finding {
 //     database, a minified bundle or a single-line JSON blob has no newline for
 //     megabytes.
 func attachEvidence(file *filesystem.File, fs []findings.Finding) {
+	if file.WithholdEvidence {
+		return
+	}
 	if len(fs) == 0 {
 		return
 	}

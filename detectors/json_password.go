@@ -1,0 +1,102 @@
+package detectors
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+
+	"minesweep/filesystem"
+	"minesweep/findings"
+)
+
+const jsonPasswordConfidence = 0.8
+
+func jsonPasswordRule() Rule {
+	return Rule{
+		ID: "json-password", Type: "json", Name: "JSON Password",
+		Description: "Password stored as a JSON string", Severity: "medium",
+		Tags: []string{"credentials", "password"}, BuiltIn: true,
+	}
+}
+
+// JSONPasswordDetector reads properties structurally, including escaped keys
+// and multiline assignments, rather than matching text inside JSON strings.
+type JSONPasswordDetector struct{}
+
+func (JSONPasswordDetector) Name() string { return "json-password" }
+
+func (JSONPasswordDetector) Detect(f *filesystem.File) []findings.Finding {
+	if f.IsBinary || (!f.UnattributedObject && !strings.EqualFold(filepath.Ext(f.MatchPath()), ".json")) {
+		return nil
+	}
+	content, err := f.GetContent()
+	if err != nil || !json.Valid(content) {
+		return nil
+	}
+	// A physical JSON line can contain multiple credentials and can be clipped
+	// before output redaction. Keep location evidence, but not JSON line text.
+	f.WithholdEvidence = true
+	dec := json.NewDecoder(bytes.NewReader(content))
+	dec.UseNumber()
+	rule := jsonPasswordRule()
+	var found []findings.Finding
+	var walk func(key string) bool
+	walk = func(key string) bool {
+		start := int(dec.InputOffset())
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch v := token.(type) {
+		case json.Delim:
+			if v != '{' && v != '[' {
+				return false
+			}
+			for dec.More() {
+				var name string
+				if v == '{' {
+					nameToken, err := dec.Token()
+					if err != nil {
+						return false
+					}
+					name, _ = nameToken.(string)
+				}
+				if !walk(name) {
+					return false
+				}
+			}
+			_, err := dec.Token()
+			return err == nil
+		case string:
+			if !isJSONPasswordKey(key) || strings.TrimSpace(v) == "" || LooksLikeExample(v) {
+				return true
+			}
+			if !f.ClaimFinding() {
+				return false
+			}
+			// Before a property value, InputOffset points at the previous key's end.
+			// Skip the colon and whitespace to report the source value's own position.
+			end := int(dec.InputOffset())
+			offset := bytes.IndexByte(content[start:end], '"') + start
+			line, col := f.Lines().LineCol(offset)
+			found = append(found, findings.Finding{
+				File: f.Path, Line: line, Column: col, Value: v,
+				RuleID: rule.ID, Type: rule.Name, Severity: findings.SeverityMedium,
+				Confidence: jsonPasswordConfidence, Reason: rule.Description, Tags: rule.Tags,
+			})
+		}
+		return true
+	}
+	walk("")
+	return found
+}
+
+func isJSONPasswordKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "password", "passwd", "pwd":
+		return true
+	default:
+		return false
+	}
+}
