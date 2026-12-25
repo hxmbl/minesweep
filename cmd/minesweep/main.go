@@ -922,8 +922,9 @@ func shellQuoteTarget(target string) string {
 		return "."
 	}
 	for _, r := range target {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			strings.ContainsRune("._-/+=:@,", r)) {
+		safe := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("._-/+=:@,", r)
+		if !safe {
 			return "'" + strings.ReplaceAll(target, "'", `'\''`) + "'"
 		}
 	}
