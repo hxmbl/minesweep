@@ -122,7 +122,8 @@ func TestPrivateKeyPEMWrappersAreAllCritical(t *testing.T) {
 		"-----BEGIN OPENSSH PRIVATE KEY-----",   // OpenSSH
 	} {
 		t.Run(header, func(t *testing.T) {
-			body := header + "\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"
+			end := strings.Replace(header, "BEGIN", "END", 1)
+			body := header + "\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n" + end + "\n"
 			f := findType(t, scanText(t, "key.pem", body), "SSH Private Key")
 			if f == nil || f.Severity != findings.SeverityCritical {
 				t.Fatalf("%s should be CRITICAL, got %v", header, f)

@@ -11,7 +11,7 @@ rules:
       # RSA/DSA/EC/OpenSSH wrappers without enumerating every algorithm.
       # Match the full block so baseline identity binds to key material, not
       # just the wrapper header.
-      - regex: -----BEGIN [A-Z0-9 ]*?PRIVATE KEY-----[A-Za-z0-9+/=\r\n]+(?:-----END [A-Z0-9 ]*?PRIVATE KEY-----)?
+      - regex: -----BEGIN [A-Z0-9 ]*?PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*?PRIVATE KEY-----
         confidence: 0.95
 
   # A public key is meant to be shared: it is the private half that is the

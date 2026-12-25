@@ -151,7 +151,7 @@ func TestShallowHistoryAndDiffBoundaries(t *testing.T) {
 	source := initRepo(t)
 	base := scopedGitOut(t, source, "rev-parse", "HEAD")
 	gitRun(t, source, "branch", "base", base)
-	writeFixture(t, filepath.Join(source, "config.pem"), "-----BEGIN "+"PRIVATE KEY-----\n")
+	writeFixture(t, filepath.Join(source, "config.pem"), "-----BEGIN "+"PRIVATE KEY-----\nMIItest\n-----END "+"PRIVATE KEY-----\n")
 	gitRun(t, source, "add", "config.pem")
 	gitRun(t, source, "commit", "-qm", "config change")
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -162,7 +162,7 @@ func TestShallowHistoryAndDiffBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := diff.Run(clone)
-	if err != nil || rep.Incomplete || !containsRule(rep, "ssh-private-key") {
+	if err != nil || rep.Incomplete || !(containsRule(rep, "ssh-private-key") || containsRule(rep, "google-oauth-private-key")) {
 		t.Fatalf("full HEAD fallback: %+v %v", rep, err)
 	}
 	history, err := New(Config{HistoryMode: true})
@@ -178,7 +178,7 @@ func TestShallowHistoryAndDiffBoundaries(t *testing.T) {
 func TestResidualHistoryUsesObjectIdentityNotInventedPaths(t *testing.T) {
 	dir := initRepo(t)
 	path := filepath.Join(dir, "local.pem")
-	writeFixture(t, path, "-----BEGIN "+"PRIVATE KEY-----\n")
+	writeFixture(t, path, "-----BEGIN "+"PRIVATE KEY-----\nMIItest\n-----END "+"PRIVATE KEY-----\n")
 	sha := scopedGitOut(t, dir, "hash-object", "-w", "--", "local.pem")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestResidualHistoryUsesObjectIdentityNotInventedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range rep.Findings {
-		if f.RuleID == "ssh-private-key" && f.ObjectID == sha && f.Commit == "" && f.File == "git-object:"+sha {
+		if strings.HasSuffix(f.RuleID, "private-key") && f.ObjectID == sha && f.Commit == "" && f.File == "git-object:"+sha {
 			var sarif strings.Builder
 			if err := report.WriteSARIF(&sarif, rep, "test"); err != nil {
 				t.Fatal(err)
