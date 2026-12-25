@@ -100,11 +100,10 @@ func valueToken(value string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])[:12]
 }
 
-// valueLess reports whether entry was baselined without a value, which means
-// it suppresses its rule at that location for any content. Legacy entries
-// bound their value into a SHA-256 fingerprint, so they never qualify.
+// valueLess identifies current-format records without value metadata.
+// Legacy SHA-256 fingerprints may still match findings with a value.
 func valueLess(hash string, entry BaselineEntry) bool {
-	return strings.HasPrefix(hash, currentFingerprintPrefix) && entry.ValueToken == "" && entry.RuleID != ""
+	return strings.HasPrefix(hash, currentFingerprintPrefix) && entry.ValueToken == ""
 }
 
 func LoadBaseline(path string) (*Baseline, error) {
@@ -176,46 +175,9 @@ func findingHash(f Finding, hash func([]byte) [32]byte) string {
 
 func legacyFindingHash(f Finding) string { return findingHash(f, sha256.Sum256) }
 
-// baselineEntryExactMatch reports whether f is the finding recorded by hash
-// without tolerating any line drift.
-func baselineEntryExactMatch(f Finding, hash string, entry BaselineEntry) bool {
-	if FindingHash(f) == hash || legacyFindingHash(f) == hash {
-		return true
-	}
-	// A value-less entry suppresses its rule at that location regardless of
-	// the secret now found there. It is warned about on load, but the
-	// suppression is real and must stay consistent with prune().
-	return valueLess(hash, entry) &&
-		entry.File == normalizeBaselineFile(f.File) &&
-		entry.Line == f.Line &&
-		entry.RuleID == f.RuleID
-}
-
-// baselineEntryShiftedMatch reports whether f is the finding recorded by hash
-// but at a different line.
-//
-// The fingerprint binds file, rule and value as well as line, so replacing only
-// the line with the one stored in the entry is enough to recognise a triaged
-// finding after edits above it moved it. This works for BLAKE3 and legacy
-// SHA-256 keys without changing the on-disk baseline format.
-func baselineEntryShiftedMatch(f Finding, hash string, entry BaselineEntry) bool {
-	if entry.Line == f.Line || entry.Line <= 0 {
-		return false
-	}
-	candidate := f
-	candidate.File = normalizeBaselineFile(entry.File)
-	candidate.Line = entry.Line
-	return FindingHash(candidate) == hash || legacyFindingHash(candidate) == hash
-}
-
-// baselineMatches returns which findings are suppressed by the baseline and
-// which baseline entries matched at least one finding.
-//
-// Exact matches are location-based and may suppress every finding at that
-// location (value-less entries), so they are not consumed. Shifted matches are
-// one-to-one: one baselined occurrence accounts for one current occurrence,
-// otherwise a second copy of the same value elsewhere in the file would be
-// silently accepted too.
+// baselineMatches returns which findings are suppressed and which entries are
+// still in use. An accepted occurrence may account for a finding at its
+// original line, or for one shifted finding in that same file, not both.
 func baselineMatches(findings []Finding, baseline *Baseline) ([]bool, map[string]bool) {
 	suppressed := make([]bool, len(findings))
 	matched := make(map[string]bool)
@@ -223,37 +185,50 @@ func baselineMatches(findings []Finding, baseline *Baseline) ([]bool, map[string
 		return suppressed, matched
 	}
 
-	hashes := make([]string, 0, len(baseline.Findings))
-	for hash := range baseline.Findings {
-		hashes = append(hashes, hash)
-	}
-	sort.Strings(hashes)
-
-	for i, f := range findings {
-		for _, hash := range hashes {
-			if baselineEntryExactMatch(f, hash, baseline.Findings[hash]) {
-				suppressed[i] = true
-				matched[hash] = true
-				break
-			}
+	// Index eligible entries by path; a candidate never belongs to a different
+	// file. Sort within each path to make ambiguous drift deterministic.
+	byFile := make(map[string][]string)
+	for hash, entry := range baseline.Findings {
+		if entry.Line > 0 && !valueLess(hash, entry) {
+			file := normalizeBaselineFile(entry.File)
+			byFile[file] = append(byFile[file], hash)
 		}
 	}
+	for _, hashes := range byFile {
+		sort.Strings(hashes)
+	}
 
-	claimed := make(map[string]bool, len(hashes))
 	for i, f := range findings {
-		if suppressed[i] {
+		if f.Value == "" || suppressed[i] {
 			continue
 		}
-		for _, hash := range hashes {
-			if claimed[hash] {
+		for _, hash := range []string{FindingHash(f), legacyFindingHash(f)} {
+			if matched[hash] {
 				continue
 			}
-			if baselineEntryShiftedMatch(f, hash, baseline.Findings[hash]) {
+			if entry, ok := baseline.Findings[hash]; ok && !valueLess(hash, entry) {
 				suppressed[i] = true
 				matched[hash] = true
-				claimed[hash] = true
 				break
 			}
+		}
+	}
+	for i, f := range findings {
+		if suppressed[i] || f.Value == "" {
+			continue
+		}
+		for _, hash := range byFile[normalizeBaselineFile(f.File)] {
+			if matched[hash] {
+				continue
+			}
+			candidate := f
+			candidate.Line = baseline.Findings[hash].Line
+			if FindingHash(candidate) != hash && legacyFindingHash(candidate) != hash {
+				continue
+			}
+			suppressed[i] = true
+			matched[hash] = true
+			break
 		}
 	}
 	return suppressed, matched
@@ -279,6 +254,10 @@ func UpdateBaseline(baseline *Baseline, findings []Finding) {
 		baseline.Findings = make(map[string]BaselineEntry)
 	}
 	for _, f := range findings {
+		if f.Value == "" {
+			fmt.Fprintf(os.Stderr, "minesweep: warning: not baselining %s:%d (%s) without a recorded value\n", f.File, f.Line, f.RuleID)
+			continue
+		}
 		hash := FindingHash(f)
 		entry := BaselineEntry{
 			File:       normalizeBaselineFile(f.File),
@@ -291,10 +270,6 @@ func UpdateBaseline(baseline *Baseline, findings []Finding) {
 			entry.Reason = existing.Reason
 			entry.Author = existing.Author
 			entry.Date = existing.Date
-		}
-		if entry.ValueToken == "" {
-			fmt.Fprintf(os.Stderr, "minesweep: warning: baselining %s:%d (%s) without a recorded value; this suppresses the rule for any content at that path\n",
-				entry.File, entry.Line, entry.RuleID)
 		}
 		baseline.Findings[hash] = entry
 	}
@@ -330,7 +305,7 @@ func splitLocation(s string) []string {
 }
 
 // BaselineWarnings reports problems with baseline entries, such as value-less
-// entries that suppress a rule for any content at their path.
+// entries that cannot be used because they lack value evidence.
 func BaselineWarnings(b *Baseline) []string {
 	if b == nil {
 		return nil
@@ -338,7 +313,7 @@ func BaselineWarnings(b *Baseline) []string {
 	var out []string
 	for hash, entry := range b.Findings {
 		if valueLess(hash, entry) {
-			out = append(out, fmt.Sprintf("baseline entry %s (%s:%d) suppresses rule %q without a recorded value", hash, entry.File, entry.Line, entry.RuleID))
+			out = append(out, fmt.Sprintf("baseline entry %s (%s:%d) for rule %q is ignored because it has no recorded value", hash, entry.File, entry.Line, entry.RuleID))
 		}
 	}
 	sort.Strings(out)
@@ -348,18 +323,30 @@ func BaselineWarnings(b *Baseline) []string {
 // PruneBaseline removes baseline entries that no longer correspond to a current
 // finding. It returns the removed entries and mutates the baseline in place.
 func PruneBaseline(baseline *Baseline, findings []Finding) []BaselineEntry {
+	return PruneBaselineScoped(baseline, findings, false)
+}
+
+// PruneBaselineScoped removes baseline entries that no longer correspond to a
+// current finding. Residual-object approvals (git-object:*) are kept unless the
+// scan actually covered residual objects, because a normal scan cannot observe
+// them.
+func PruneBaselineScoped(baseline *Baseline, current []Finding, residualCovered bool) []BaselineEntry {
 	if baseline == nil || baseline.Findings == nil {
 		return nil
 	}
 
-	_, matched := baselineMatches(findings, baseline)
+	_, matched := baselineMatches(current, baseline)
 
 	var removed []BaselineEntry
 	for hash, entry := range baseline.Findings {
-		if !matched[hash] {
-			removed = append(removed, entry)
-			delete(baseline.Findings, hash)
+		if matched[hash] {
+			continue
 		}
+		if !residualCovered && strings.HasPrefix(entry.File, "git-object:") {
+			continue
+		}
+		removed = append(removed, entry)
+		delete(baseline.Findings, hash)
 	}
 	sort.Slice(removed, func(i, j int) bool {
 		if removed[i].File != removed[j].File {

@@ -322,7 +322,7 @@ func runPruneBaseline(baselinePath, scanPath string) error {
 	if err != nil {
 		return fmt.Errorf("load baseline: %w", err)
 	}
-	removed := findings.PruneBaseline(b, reportData.Findings)
+	removed := findings.PruneBaselineScoped(b, reportData.Findings, cfg2.IncludeResidualObjects && cfg2.HistoryMode)
 	if err := findings.SaveBaseline(baselinePath, b); err != nil {
 		return fmt.Errorf("save baseline: %w", err)
 	}

@@ -274,12 +274,12 @@ func compileGitleaksAllowlist(ga *GitleaksAllowlist, source, subject string) *im
 // suppressedByAllowlist applies gitleaks allowlist semantics: under OR, any
 // matching category suppresses; under AND, every populated category must
 // match. Categories that are empty are ignored entirely.
-func suppressedByAllowlist(blocks []*importedAllowlist, filePath, value, line string) bool {
+func suppressedByAllowlist(blocks []*importedAllowlist, filePath string, pathless bool, value, line string) bool {
 	for _, al := range blocks {
 		if al == nil {
 			continue
 		}
-		if suppressesBlock(al, filePath, value, line) {
+		if suppressesBlock(al, filePath, pathless, value, line) {
 			return true
 		}
 	}
@@ -289,9 +289,12 @@ func suppressedByAllowlist(blocks []*importedAllowlist, filePath, value, line st
 // suppressesBlock applies one allowlist table's semantics: under OR (the
 // default), any matching category suppresses; under AND, every populated
 // category must match.
-func suppressesBlock(al *importedAllowlist, filePath, value, line string) bool {
+func suppressesBlock(al *importedAllowlist, filePath string, pathless bool, value, line string) bool {
 
 	pathHit := func() bool {
+		if pathless {
+			return false
+		}
 		for _, re := range al.pathRes {
 			if re.MatchString(filePath) {
 				return true

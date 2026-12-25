@@ -7,7 +7,7 @@ A policy-driven secrets scanner for code repositories. Sweep for exposed credent
 ```bash
 brew install hxmbl/tap/minesweep
 ```
-<sub>Latest ver: v2.4.1</sub>
+[Latest release and checksums](https://github.com/hxmbl/minesweep/releases/latest)
 
 Or from source:
 
@@ -45,7 +45,7 @@ minesweep --diff --diff-base main .
 
 # Git-scoped scans
 minesweep --staged .
-minesweep --history .          # every unique blob across git history
+minesweep --history .          # unique blobs reachable from local Git refs
 
 # Baseline (only report new findings)
 minesweep --update-baseline --baseline .minesweep-baseline.json .
@@ -250,7 +250,17 @@ Each blob is scanned once (a secret in 400 commits costs one scan), then attribu
 
 `--history` is scoped to the requested target, the same as `--diff` and the same
 as `--staged` on a single file: `minesweep sub --history` reports findings only
-under `sub/`. `--history` cannot be combined with `--diff` or `--staged`.
+under `sub/`. `--history` cannot be combined with `--diff` or `--staged`. A
+shallow checkout is marked incomplete. MineSweep does not fetch missing history.
+With `--diff`, a shallow checkout without a usable merge base warns and scans
+all files at `HEAD` within the requested scope instead.
+
+To also inspect residual local blobs, run
+`minesweep --history --include-residual-objects .` from the repository root. This can include blobs
+left after rebases, resets or staging. It lists the local object store (excluding
+shared alternate object stores), so it can take longer. These findings show a
+Git object ID rather than a file path or commit. Filename-specific filters,
+inline suppressions, and path annotations do not apply to pathless objects.
 
 ### Scanning a single file
 
@@ -337,8 +347,9 @@ Three mechanisms, in increasing order of bluntness.
 # minesweep: ignore(aws-access-key-id, env-password)   # only these rules
 ```
 
-The suppression covers the marker line and the three lines below it. A bare
-`# noqa`, `# nosec` or `# noscan` is **not** recognised: those markers belong to
+For local scans, MineSweep recognizes `#` and `//` before the marker; other
+comment styles are not supported. The suppression covers the marker line and
+the three lines below it. A bare `# noqa`, `# nosec` or `# noscan` is **not** recognised: those markers belong to
 other tools and are written for different purposes, and honouring them lets the
 content being scanned decide whether it is scanned — which mattered most in
 `--staged`, where one `# noqa` silenced a critical key in the pre-commit hook.
@@ -385,10 +396,10 @@ that no longer match a current finding and reports each removal with its reason
 `reason`, `author` and `date`; these survive regeneration and appear in prune
 output. Matching tolerates line drift: an unrelated edit above a triaged finding
 does not make it new again, while a second occurrence of the same value is still
-reported. A value-less entry suppresses its rule at that location for any
-content, so MineSweep warns about it on load. Raw secret values are never written
-to a baseline file: the fingerprint binds the value, and only a one-way value
-token is stored.
+reported. Findings without a recorded value cannot be baselined. MineSweep
+warns about old value-less entries and ignores them; prune the baseline to
+remove them. Raw secret values are never written to a baseline file: the
+fingerprint binds the value, and only a one-way value token is stored.
 
 ```bash
 minesweep prune-baseline --baseline .minesweep-baseline.json .

@@ -23,7 +23,7 @@ func GenerateAnnotations(findingsList []findings.Finding, minSeverity findings.S
 	var annotations []GitHubAnnotation
 
 	for _, f := range findingsList {
-		if f.Severity < minSeverity {
+		if f.Severity < minSeverity || f.ObjectID != "" {
 			continue
 		}
 

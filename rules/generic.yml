@@ -122,29 +122,9 @@ rules:
   - id: generic-pem-certificate
     type: regex
     name: PEM Certificate
-    description: PEM-encoded certificate or key
+    description: PEM-encoded certificate
     severity: medium
-    tags: [credentials, certificate, private-key]
+    tags: [certificate]
     patterns:
-      - regex: -----BEGIN (CERTIFICATE|RSA PRIVATE KEY|DSA PRIVATE KEY|EC PRIVATE KEY|OPENSSH PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----
+      - regex: -----BEGIN CERTIFICATE-----
         confidence: 0.95
-
-  - id: generic-rsa-private-key
-    type: regex
-    name: RSA Private Key
-    description: RSA private key content
-    severity: critical
-    tags: [credentials, private-key]
-    patterns:
-      - regex: -----BEGIN RSA PRIVATE KEY-----[A-Za-z0-9+/=\s]+-----END RSA PRIVATE KEY-----
-        confidence: 0.95
-
-  - id: generic-pkcs8-key
-    type: regex
-    name: PKCS#8 Private Key
-    description: PKCS#8 format private key
-    severity: critical
-    tags: [credentials, private-key]
-    patterns:
-      - regex: -----BEGIN PRIVATE KEY-----
-        confidence: 0.90

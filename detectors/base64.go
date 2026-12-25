@@ -196,12 +196,14 @@ func (d *Base64Detector) Detect(file *filesystem.File) []findings.Finding {
 				// `filepath.Base` never matched an exclusion such as *.md and a
 				// rule that excluded documentation reported base64 payloads
 				// from documentation files.
-				Path:     file.Path,
-				Root:     file.Root,
-				Content:  decoded,
-				Size:     int64(len(decoded)),
-				Mode:     file.Mode,
-				IsBinary: isBinaryContent(decoded),
+				Path:               file.Path,
+				Root:               file.Root,
+				OriginalPath:       file.OriginalPath,
+				UnattributedObject: file.UnattributedObject,
+				Content:            decoded,
+				Size:               int64(len(decoded)),
+				Mode:               file.Mode,
+				IsBinary:           isBinaryContent(decoded),
 			}
 			// Hand the inner scan whatever budget is left, so a decoded
 			// payload cannot outrun the cap either.

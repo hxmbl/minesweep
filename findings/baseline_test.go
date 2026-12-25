@@ -108,7 +108,7 @@ func TestFilterNewFindings(t *testing.T) {
 		{Type: "GCP", File: "config.yml", Line: 10, Value: "new_key", RuleID: "gcp-key"},
 	}
 
-	existing.Findings[FindingHash(all[0])] = BaselineEntry{File: ".env", Line: 5}
+	UpdateBaseline(existing, all[:1])
 
 	newFindings := FilterNewFindings(all, existing)
 
@@ -281,23 +281,19 @@ func TestBaselineWarningsForValueLessEntriesOnly(t *testing.T) {
 	}
 }
 
-func TestValueLessBaselineEntrySuppressesChangedValue(t *testing.T) {
-	f := Finding{Type: "binary", File: "blob.bin", Line: 1, Value: "old", RuleID: "binary-rule"}
-	b := &Baseline{
-		Version: "1",
-		Findings: map[string]BaselineEntry{
-			FindingHash(f): {File: "blob.bin", Line: 1, RuleID: "binary-rule"},
-		},
+func TestBaselineSkipsFindingsWithoutValues(t *testing.T) {
+	f := Finding{File: "blob.bin", Line: 1, RuleID: "binary-rule"}
+	b := &Baseline{Version: "1"}
+	UpdateBaseline(b, []Finding{f})
+	if len(b.Findings) != 0 {
+		t.Fatal("expected a value-less finding to be excluded from the baseline")
 	}
-	changed := f
-	changed.Value = "brand new content"
-	if got := FilterNewFindings([]Finding{changed}, b); len(got) != 0 {
-		t.Fatalf("value-less entry should suppress the rule at that path, got %+v", got)
+	b.Findings[FindingHash(f)] = BaselineEntry{File: f.File, Line: f.Line, RuleID: f.RuleID}
+	if got := FilterNewFindings([]Finding{f}, b); len(got) != 1 {
+		t.Fatal("a finding without value evidence must still be reported")
 	}
-	otherLine := changed
-	otherLine.Line = 2
-	if got := FilterNewFindings([]Finding{otherLine}, b); len(got) != 1 {
-		t.Fatalf("value-less entry must not suppress other lines, got %+v", got)
+	if got := PruneBaseline(b, []Finding{f}); len(got) != 1 {
+		t.Fatal("expected prune to remove the inactive record")
 	}
 }
 
@@ -350,6 +346,19 @@ func TestFilterNewFindingsSurvivesLineShiftLegacyBaseline(t *testing.T) {
 	}
 }
 
+func TestFilterNewFindingsExactMatchCountsOccurrences(t *testing.T) {
+	original := Finding{File: "settings.json", Line: 1, Column: 10, Value: "same_key", RuleID: "json-password"}
+	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}
+	UpdateBaseline(b, []Finding{original})
+
+	second := original
+	second.Column = 40
+	got := FilterNewFindings([]Finding{original, second}, b)
+	if len(got) != 1 || got[0].Column != 40 {
+		t.Fatalf("one baselined occurrence should cover one exact-match finding, got %+v", got)
+	}
+}
+
 func TestFilterNewFindingsShiftedMatchCountsOccurrences(t *testing.T) {
 	original := Finding{File: "a.env", Line: 10, Value: "same_key", RuleID: "aws-key"}
 	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}
@@ -365,25 +374,19 @@ func TestFilterNewFindingsShiftedMatchCountsOccurrences(t *testing.T) {
 	}
 }
 
-func TestFilterNewFindingsValueLessEntrySurvivesLineShift(t *testing.T) {
-	original := Finding{File: "blob.bin", Line: 1, RuleID: "binary-rule"}
-	b := &Baseline{
-		Version: "1",
-		Findings: map[string]BaselineEntry{
-			FindingHash(original): {File: original.File, Line: original.Line, RuleID: original.RuleID},
-		},
+func TestBaselineOccurrenceStaysInItsFile(t *testing.T) {
+	original := Finding{File: "a.env", Line: 5, Value: "synthetic", RuleID: "sample"}
+	b := &Baseline{Version: "1"}
+	UpdateBaseline(b, []Finding{original})
+	copy := original
+	copy.Line++
+	otherFile := copy
+	otherFile.File = "b.env"
+	if got := FilterNewFindings([]Finding{original, copy, otherFile}, b); len(got) != 2 {
+		t.Fatal("one accepted occurrence should not suppress both additional occurrences")
 	}
-
-	moved := original
-	moved.Line = 12
-	if got := FilterNewFindings([]Finding{moved}, b); len(got) != 0 {
-		t.Fatalf("value-less baseline entry did not survive line shift: %+v", got)
-	}
-
-	withValue := moved
-	withValue.Value = "freshly introduced content"
-	if got := FilterNewFindings([]Finding{withValue}, b); len(got) != 1 {
-		t.Fatalf("a new value at a shifted line must not be suppressed, got %+v", got)
+	if got := FilterNewFindings([]Finding{otherFile}, b); len(got) != 1 {
+		t.Fatal("a baseline must not match a finding in another file")
 	}
 }
 
@@ -408,8 +411,8 @@ func TestPruneBaselineRemovesOnlyStaleEntries(t *testing.T) {
 	b := &Baseline{
 		Version: "1",
 		Findings: map[string]BaselineEntry{
-			FindingHash(keep):  {File: ".env", Line: 5, RuleID: "aws-key", Reason: "still relevant"},
-			FindingHash(stale): {File: "gone.env", Line: 9, RuleID: "aws-key", Reason: "was a test"},
+			FindingHash(keep):  {File: ".env", Line: 5, RuleID: "aws-key", ValueToken: valueToken(keep.Value), Reason: "still relevant"},
+			FindingHash(stale): {File: "gone.env", Line: 9, RuleID: "aws-key", ValueToken: valueToken(stale.Value), Reason: "was a test"},
 		},
 	}
 	removed := PruneBaseline(b, []Finding{keep})
@@ -435,5 +438,22 @@ func TestPruneBaselineRemovesOnlyStaleEntries(t *testing.T) {
 	changed.Value = "different"
 	if got := PruneReason(BaselineEntry{File: ".env", Line: 5, RuleID: "aws-key"}, []Finding{changed}); got != "value changed" {
 		t.Fatalf("unexpected value-change reason: %q", got)
+	}
+}
+
+func TestPruneBaselineKeepsResidualEntriesWhenNotCovered(t *testing.T) {
+	residual := Finding{File: "git-object:abc123", Line: 1, Value: "secret", RuleID: "aws-key"}
+	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}
+	UpdateBaseline(b, []Finding{residual})
+
+	if removed := PruneBaselineScoped(b, nil, false); len(removed) != 0 {
+		t.Fatalf("residual entry should be kept when residual scan not covered, got %+v", removed)
+	}
+	if len(b.Findings) != 1 {
+		t.Fatalf("expected residual entry to remain, got %d", len(b.Findings))
+	}
+
+	if removed := PruneBaselineScoped(b, nil, true); len(removed) != 1 {
+		t.Fatalf("residual entry should be pruned when residual scan covered, got %+v", removed)
 	}
 }

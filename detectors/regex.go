@@ -184,6 +184,7 @@ func BuiltInRules() []Rule {
 	var out []Rule
 	out = append(out, NewDatabaseDetector().BuiltInRules()...)
 	out = append(out, NewOAuthDetector().BuiltInRules()...)
+	out = append(out, jsonPasswordRule())
 	out = append(out,
 		Rule{
 			ID: "entropy-high", Type: "entropy", Name: "High Entropy String",
@@ -235,14 +236,23 @@ func (d *RegexDetector) Detect(file *filesystem.File) []findings.Finding {
 	// time, by filesystem.File.MaxContentBytes (--max-file-size-mb), and a
 	// file that exceeds it is recorded as unreadable rather than half-scanned.
 
-	base := filepath.Base(file.Path)
+	base := filepath.Base(file.MatchPath())
+	pathless := file.UnattributedObject
 	var li *filesystem.LineIndex
 	for _, rule := range d.rules {
-		if !matchesFileFilter(rule.FileFilter, base) {
-			continue
-		}
-		if rule.PathRegex != nil && !rule.PathRegex.MatchString(file.Path) && !rule.PathRegex.MatchString(file.RelPath()) {
-			continue
+		if pathless {
+			// Pathless objects have no real filename; do not let a synthetic
+			// display name satisfy or exclude path-scoped rules.
+			if rule.FileFilter != nil || rule.PathRegex != nil {
+				continue
+			}
+		} else {
+			if !matchesFileFilter(rule.FileFilter, base) {
+				continue
+			}
+			if rule.PathRegex != nil && !rule.PathRegex.MatchString(file.MatchPath()) && !rule.PathRegex.MatchString(file.RelPath()) {
+				continue
+			}
 		}
 		for _, pat := range rule.Patterns {
 			if pat.compiledErr != nil || pat.compiled == nil {
@@ -254,7 +264,7 @@ func (d *RegexDetector) Detect(file *filesystem.File) []findings.Finding {
 				}
 				line, col := li.LineCol(m.Start)
 				if len(rule.Allowlist) > 0 &&
-					suppressedByAllowlist(rule.Allowlist, file.RelPath(), m.Value, sourceLineOf(li, line)) {
+					suppressedByAllowlist(rule.Allowlist, file.RelPath(), pathless, m.Value, sourceLineOf(li, line)) {
 					continue
 				}
 				// Inside a documentation example, or on a comment-only line,
