@@ -776,6 +776,12 @@ func scanAndReport(scanPath, target string) (int, error) {
 		reportData = report.CensorReport(reportData)
 	}
 
+	// Human-readable reports show paths from the caller's working directory.
+	// The prefix is a rendering option only: the engine's report stays
+	// untouched for baselines, suppressions, JSON, SARIF, and annotations,
+	// which all key on scan-root-relative paths.
+	pathPrefix := displayPathPrefix(scanPath, target)
+
 	// An incomplete scan must never read as a clean one. Exit 2 says "I did
 	// not fully look", which is different in kind from exit 1's "I looked and
 	// found something": a truncated scan with no findings is the result most
@@ -803,6 +809,7 @@ func scanAndReport(scanPath, target string) (int, error) {
 		}
 	} else if outputDashboard {
 		dashboard := report.GenerateDashboard(reportData)
+		dashboard.PathPrefix = pathPrefix
 		if err := report.WriteDashboard(os.Stdout, dashboard, cfg.Verbose); err != nil {
 			return 0, err
 		}
@@ -819,6 +826,7 @@ func scanAndReport(scanPath, target string) (int, error) {
 			Hints:         nextStepHints(scanPath, target, reportData),
 			Snippets:      showSnippets,
 			ShowRawValues: cfg.DangerouslyShowSecrets,
+			PathPrefix:    pathPrefix,
 		}
 		if err := renderTextInteractive(reportData, &opts); err != nil {
 			return 0, err
@@ -865,13 +873,38 @@ func scanAndReport(scanPath, target string) (int, error) {
 				len(heldBack), gate.Severity, formatConfidence(gate.MinConfidence))
 			for _, f := range heldBack {
 				fmt.Fprintf(os.Stderr, "  %s:%d · %s confident · %s\n",
-					f.File, f.Line, formatConfidence(f.Confidence), f.Type)
+					report.DisplayFindingPath(pathPrefix, f.File), f.Line, formatConfidence(f.Confidence), f.Type)
 			}
 			fmt.Fprintf(os.Stderr, "  To gate on these too, lower the floor: --fail-on %s\n",
 				findings.Gate{Severity: gate.Severity}.String())
 		}
 	}
 	return 0, nil
+}
+
+// displayPathPrefix returns the target portion that human-readable finding
+// paths need in order to resolve from the caller's working directory. An
+// empty target and the current directory need no prefix. A single-file scan
+// relativizes findings to the file's containing directory, so use the
+// directory part of the target rather than the file itself.
+//
+// History paths are already repository-relative and may carry blob suffixes;
+// prefixing them would duplicate the subfolder instead of fixing the display.
+func displayPathPrefix(scanPath, target string) string {
+	if target == "" || cfg.HistoryMode {
+		return ""
+	}
+	info, err := os.Stat(scanPath)
+	if err != nil {
+		// The scan has already succeeded, so this is unexpected. Leaving the
+		// paths unchanged is safer than guessing at a prefix after a failed
+		// stat.
+		return ""
+	}
+	if !info.IsDir() {
+		target = filepath.Dir(target)
+	}
+	return target
 }
 
 // formatConfidence renders a fraction the way the report prints it.
