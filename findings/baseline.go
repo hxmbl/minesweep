@@ -323,18 +323,30 @@ func BaselineWarnings(b *Baseline) []string {
 // PruneBaseline removes baseline entries that no longer correspond to a current
 // finding. It returns the removed entries and mutates the baseline in place.
 func PruneBaseline(baseline *Baseline, findings []Finding) []BaselineEntry {
+	return PruneBaselineScoped(baseline, findings, false)
+}
+
+// PruneBaselineScoped removes baseline entries that no longer correspond to a
+// current finding. Residual-object approvals (git-object:*) are kept unless the
+// scan actually covered residual objects, because a normal scan cannot observe
+// them.
+func PruneBaselineScoped(baseline *Baseline, current []Finding, residualCovered bool) []BaselineEntry {
 	if baseline == nil || baseline.Findings == nil {
 		return nil
 	}
 
-	_, matched := baselineMatches(findings, baseline)
+	_, matched := baselineMatches(current, baseline)
 
 	var removed []BaselineEntry
 	for hash, entry := range baseline.Findings {
-		if !matched[hash] {
-			removed = append(removed, entry)
-			delete(baseline.Findings, hash)
+		if matched[hash] {
+			continue
 		}
+		if !residualCovered && strings.HasPrefix(entry.File, "git-object:") {
+			continue
+		}
+		removed = append(removed, entry)
+		delete(baseline.Findings, hash)
 	}
 	sort.Slice(removed, func(i, j int) bool {
 		if removed[i].File != removed[j].File {

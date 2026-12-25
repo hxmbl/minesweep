@@ -20,10 +20,26 @@ func TestDedupKeepsStrongestFinding(t *testing.T) {
 	repeated := stronger
 	repeated.Severity = findings.SeverityLow
 	for _, set := range [][]findings.Finding{{weaker, repeated, stronger}, {repeated, stronger, weaker}, {stronger, weaker, repeated}} {
-		got := dedupFindings(set)
+		got := dedupFindings(set, 0)
 		if len(got) != 1 || got[0].Severity != stronger.Severity || got[0].RuleID != stronger.RuleID {
 			t.Fatalf("expected one critical finding, got %+v", got)
 		}
+	}
+}
+
+func TestDedupPrefersAboveFloorOverBelowFloor(t *testing.T) {
+	above := findings.Finding{File: "sample.env", Line: 1, Column: 1, RuleID: "high-conf", Value: "example-data", Severity: findings.SeverityHigh, Confidence: 0.99}
+	below := above
+	below.Severity, below.Confidence, below.RuleID = findings.SeverityCritical, 0.01, "low-conf"
+
+	got := dedupFindings([]findings.Finding{below, above}, 0.05)
+	if len(got) != 1 || got[0].RuleID != above.RuleID {
+		t.Fatalf("expected above-floor finding to win, got %+v", got)
+	}
+
+	got = dedupFindings([]findings.Finding{above, below}, 0.05)
+	if len(got) != 1 || got[0].RuleID != above.RuleID {
+		t.Fatalf("expected above-floor finding to win regardless of order, got %+v", got)
 	}
 }
 

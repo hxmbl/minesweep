@@ -440,3 +440,20 @@ func TestPruneBaselineRemovesOnlyStaleEntries(t *testing.T) {
 		t.Fatalf("unexpected value-change reason: %q", got)
 	}
 }
+
+func TestPruneBaselineKeepsResidualEntriesWhenNotCovered(t *testing.T) {
+	residual := Finding{File: "git-object:abc123", Line: 1, Value: "secret", RuleID: "aws-key"}
+	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}
+	UpdateBaseline(b, []Finding{residual})
+
+	if removed := PruneBaselineScoped(b, nil, false); len(removed) != 0 {
+		t.Fatalf("residual entry should be kept when residual scan not covered, got %+v", removed)
+	}
+	if len(b.Findings) != 1 {
+		t.Fatalf("expected residual entry to remain, got %d", len(b.Findings))
+	}
+
+	if removed := PruneBaselineScoped(b, nil, true); len(removed) != 1 {
+		t.Fatalf("residual entry should be pruned when residual scan covered, got %+v", removed)
+	}
+}

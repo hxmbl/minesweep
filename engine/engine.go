@@ -480,7 +480,7 @@ func (e *Engine) finalize(root string, allFindings []findings.Finding) (*finding
 	// Several detectors can independently raise the same finding (regex,
 	// entropy, decoded base64 wrapping the same rule). Collapse identical
 	// ones before baselines and suppression so counts and hashes stay stable.
-	allFindings = dedupFindings(allFindings)
+	allFindings = dedupFindings(allFindings, e.effectiveMinConfidence())
 
 	filtered, err := e.filterBaselineLoad(allFindings)
 	if err != nil {
@@ -556,7 +556,7 @@ func trimToConfidenceCap(fs []findings.Finding, cap int) ([]findings.Finding, in
 
 // dedupFindings keeps one report per value at a location. An empty value
 // does not prove that two distinct rules are reporting the same thing.
-func dedupFindings(fs []findings.Finding) []findings.Finding {
+func dedupFindings(fs []findings.Finding, minConf float64) []findings.Finding {
 	type secretKey struct {
 		file, value, rule string
 		line, column      int
@@ -570,7 +570,7 @@ func dedupFindings(fs []findings.Finding) []findings.Finding {
 		}
 		if idx, ok := best[key]; ok {
 			merged := mergeFindingTags(kept[idx].Tags, f.Tags)
-			if preferFinding(f, kept[idx]) {
+			if preferFinding(f, kept[idx], minConf) {
 				kept[idx] = f
 			}
 			kept[idx].Tags = merged
@@ -611,7 +611,12 @@ func mergeFindingTags(a, b []string) []string {
 }
 
 // Never discard a stronger gate signal in favor of a weaker duplicate.
-func preferFinding(candidate, incumbent findings.Finding) bool {
+func preferFinding(candidate, incumbent findings.Finding, minConf float64) bool {
+	candOK := minConf <= 0 || candidate.Confidence >= minConf
+	incOK := minConf <= 0 || incumbent.Confidence >= minConf
+	if candOK != incOK {
+		return candOK
+	}
 	if candidate.Severity != incumbent.Severity {
 		return candidate.Severity > incumbent.Severity
 	}
@@ -966,6 +971,14 @@ func (e *Engine) maxFileSize() int64 {
 		return e.config.MaxFileSizeMB * 1024 * 1024
 	}
 	return filesystem.DefaultMaxFileSize
+}
+
+func (e *Engine) effectiveMinConfidence() float64 {
+	minConf := e.config.MinConfidence
+	if minConf == 0 && !e.config.IncludeLowConfidence {
+		minConf = DefaultConfidenceFloor
+	}
+	return minConf
 }
 
 // runSingleFile scans a path the user named explicitly. It still honors
