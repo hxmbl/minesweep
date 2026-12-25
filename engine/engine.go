@@ -569,15 +569,45 @@ func dedupFindings(fs []findings.Finding) []findings.Finding {
 			key.rule = f.RuleID
 		}
 		if idx, ok := best[key]; ok {
+			merged := mergeFindingTags(kept[idx].Tags, f.Tags)
 			if preferFinding(f, kept[idx]) {
 				kept[idx] = f
 			}
+			kept[idx].Tags = merged
 			continue
 		}
 		best[key] = len(kept)
 		kept = append(kept, f)
 	}
 	return kept
+}
+
+func mergeFindingTags(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		out := make([]string, len(b))
+		copy(out, b)
+		return out
+	}
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, t := range a {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	for _, t := range b {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	return out
 }
 
 // Never discard a stronger gate signal in favor of a weaker duplicate.

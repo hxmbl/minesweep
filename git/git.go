@@ -58,8 +58,7 @@ func resolveDiffBaseRef(top, base string) string {
 		if err != nil {
 			continue
 		}
-		probe := exec.Command("git", "rev-parse", "--verify", "--quiet", sanitized+"^{commit}") //nolint:gosec // branch name sanitized by SanitizeBranchName
-		probe.Dir = top
+		probe := gitCmd(top, "rev-parse", "--verify", "--quiet", sanitized+"^{commit}")
 		if probe.Run() == nil {
 			return sanitized
 		}
@@ -195,21 +194,7 @@ func GetStagedFiles(root string) ([]string, error) {
 	return parseDiffRawBlobPaths(out), nil
 }
 
-// parseNULFileList splits a NUL-separated, unquoted path list.
-func parseNULFileList(out []byte) []string {
-	var files []string
-	for _, raw := range strings.Split(string(out), "\x00") {
-		if raw == "" {
-			continue
-		}
-		cleaned := filepath.ToSlash(filepath.Clean(raw))
-		if cleaned == "." || cleaned == "" {
-			continue
-		}
-		files = append(files, cleaned)
-	}
-	return files
-}
+
 
 // parseDiffRawBlobPaths extracts destination file paths from `git diff --raw -z`
 // output, excluding gitlinks (mode 160000). For renames/copies the destination
