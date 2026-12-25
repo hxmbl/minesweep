@@ -72,7 +72,7 @@ func (JSONPasswordDetector) Detect(f *filesystem.File) []findings.Finding {
 			_, err := dec.Token()
 			return err == nil
 		case string:
-			if !isJSONPasswordKey(key) || strings.TrimSpace(v) == "" || LooksLikeExample(v) {
+			if !isJSONPasswordKey(key) || strings.TrimSpace(v) == "" || LooksLikeExample(v) || isJSONPasswordReference(v) {
 				return true
 			}
 			if !f.ClaimFinding() {
@@ -102,4 +102,38 @@ func isJSONPasswordKey(key string) bool {
 	default:
 		return false
 	}
+}
+
+// isJSONPasswordReference reports whole-value placeholders that reference a
+// secret elsewhere rather than containing one.
+func isJSONPasswordReference(v string) bool {
+	s := strings.TrimSpace(v)
+	if len(s) < 2 {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}"):
+		return strings.Count(s, "${") == 1 && strings.Count(s, "}") == 1
+	case strings.HasPrefix(s, "{{") && strings.HasSuffix(s, "}}"):
+		return strings.Count(s, "{{") == 1 && strings.Count(s, "}}") == 1
+	case strings.HasPrefix(s, "%") && strings.HasSuffix(s, "%") && len(s) > 2:
+		return strings.Count(s, "%") == 2
+	case s[0] == '$' && isUpperEnvRef(s[1:]):
+		return true
+	default:
+		return false
+	}
+}
+
+func isUpperEnvRef(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }

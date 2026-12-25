@@ -44,7 +44,9 @@ func TestPEMPrivateKeyGateAndCertificate(t *testing.T) {
 			}
 			var pem []findings.Finding
 			for _, f := range rep.Findings {
-				if f.RuleID == "ssh-private-key" || f.RuleID == "pgp-private-key" || strings.HasPrefix(f.RuleID, "generic-pem") || strings.HasSuffix(f.RuleID, "rsa-private-key") {
+				id := f.RuleID
+				if id == "ssh-private-key" || id == "pgp-private-key" || id == "google-oauth-private-key" ||
+					strings.HasPrefix(id, "generic-pem") || strings.HasSuffix(id, "private-key") {
 					pem = append(pem, f)
 				}
 			}
@@ -97,7 +99,7 @@ func TestWithheldJSONClearsDetectorEvidence(t *testing.T) {
 	// A valid JSON file triggers evidence withholding. A base64-encoded AWS key
 	// on that same physical line makes the base64 detector attach an uncapped
 	// SourceLine/Context; a plaintext secret past byte 512 must not survive.
-	aws := "AKIAZ7KLMNPQ3RT5XYWW"
+	aws := "\x41KIAZ7KLMNPQ3RT5XYWW"
 	b64 := base64.StdEncoding.EncodeToString([]byte(aws))
 	plain := "password=SuperSecretBeyondLimit"
 	line := `{"token":"` + b64 + `","pad":"` + strings.Repeat("A", 600) + `","note":"` + plain + `"}`

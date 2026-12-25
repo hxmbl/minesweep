@@ -99,13 +99,13 @@ func GetDiffFiles(root string, baseBranch string) ([]string, error) {
 			if !ValidSHA(sha) {
 				return nil, fmt.Errorf("git merge-base returned an invalid object ID")
 			}
-			// Include type changes and renames, but not deleted paths.
-			cmd := nameListCommand(top, "diff", "--name-only", "-z", "--diff-filter=ACMRT", sha, "HEAD", "--")
+			// Include type changes and renames, but not deleted paths or gitlinks.
+			cmd := nameListCommand(top, "diff", "--raw", "-z", "--diff-filter=ACMRT", sha, "HEAD", "--")
 			out, err := cmd.Output()
 			if err != nil {
-				return nil, fmt.Errorf("git diff --name-only %q: %w", baseRef, err)
+				return nil, fmt.Errorf("git diff --raw %q: %w", baseRef, err)
 			}
-			return parseNULFileList(out), nil
+			return parseDiffRawBlobPaths(out), nil
 		}
 		var exitErr *exec.ExitError
 		if !errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1 {
@@ -170,7 +170,7 @@ func nameListCommand(dir string, args ...string) *exec.Cmd {
 	full := append([]string{"-c", "core.quotePath=false"}, args...)
 	cmd := exec.Command("git", full...) //nolint:gosec // fixed subcommands; branch names are sanitized, paths are NUL-split
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd
 }
 
@@ -185,15 +185,14 @@ func GetStagedFiles(root string) ([]string, error) {
 	// --diff-filter=ACM excluded renames. Rename detection is on by default, so
 	// `git mv secret.env renamed.env` produced a single R entry and the file —
 	// holding every byte of the secret, unchanged — was skipped entirely by
-	// --staged. R is now included; deletions still are not, because there is
-	// nothing left to scan.
-	cmd := nameListCommand(top, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT")
+	// --staged. R is now included; deletions and gitlinks still are not.
+	cmd := nameListCommand(top, "diff", "--cached", "--raw", "-z", "--diff-filter=ACMRT")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff --cached --name-only: %w", err)
+		return nil, fmt.Errorf("git diff --cached --raw: %w", err)
 	}
 
-	return parseNULFileList(out), nil
+	return parseDiffRawBlobPaths(out), nil
 }
 
 // parseNULFileList splits a NUL-separated, unquoted path list.
@@ -204,6 +203,59 @@ func parseNULFileList(out []byte) []string {
 			continue
 		}
 		cleaned := filepath.ToSlash(filepath.Clean(raw))
+		if cleaned == "." || cleaned == "" {
+			continue
+		}
+		files = append(files, cleaned)
+	}
+	return files
+}
+
+// parseDiffRawBlobPaths extracts destination file paths from `git diff --raw -z`
+// output, excluding gitlinks (mode 160000). For renames/copies the destination
+// (new) path is returned.
+func parseDiffRawBlobPaths(out []byte) []string {
+	var files []string
+	parts := strings.Split(string(out), "\x00")
+	for i := 0; i < len(parts); {
+		meta := parts[i]
+		i++
+		if meta == "" {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) < 5 {
+			continue
+		}
+		newMode := fields[1]
+		status := fields[len(fields)-1]
+		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+			if i+1 >= len(parts) {
+				break
+			}
+			_ = parts[i] // old path
+			i++
+			path := parts[i]
+			i++
+			if newMode == "160000" {
+				continue
+			}
+			cleaned := filepath.ToSlash(filepath.Clean(path))
+			if cleaned == "." || cleaned == "" {
+				continue
+			}
+			files = append(files, cleaned)
+			continue
+		}
+		if i >= len(parts) {
+			break
+		}
+		path := parts[i]
+		i++
+		if newMode == "160000" {
+			continue
+		}
+		cleaned := filepath.ToSlash(filepath.Clean(path))
 		if cleaned == "." || cleaned == "" {
 			continue
 		}

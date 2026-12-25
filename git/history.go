@@ -37,7 +37,7 @@ func gitCmd(root string, args ...string) *exec.Cmd {
 	// repository data arrives via stdout parsing and is never an argument.
 	cmd := exec.Command("git", args...) //nolint:gosec // see comment above
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd
 }
 
