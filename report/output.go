@@ -233,7 +233,7 @@ func writeFinding(tw *textWriter, p palette, opts TextOptions, f findings.Findin
 	if len(f.Commit) >= 7 {
 		loc += fmt.Sprintf(" · commit %s", shortHash(f.Commit))
 	}
-	tw.writeln(p.dim(loc))
+	tw.writeln("          " + p.dim(loc))
 	if f.Author != "" || f.Date != "" {
 		// Author names and commit messages come from the repository, so in
 		// --history they are whatever a committer chose to write. SanitizeTerminal

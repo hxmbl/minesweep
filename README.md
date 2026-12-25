@@ -1,15 +1,58 @@
 # MineSweep
 
-A policy-driven secrets scanner for code repositories. Sweep for exposed credentials, API keys, and other sensitive data before they blow up; configurable policies decide what to flag, redact, or block.
+[![CI](https://github.com/hxmbl/minesweep/actions/workflows/ci.yml/badge.svg)](https://github.com/hxmbl/minesweep/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hxmbl/minesweep?sort=semver)](https://github.com/hxmbl/minesweep/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A policy-driven secrets scanner for code repositories. Sweep for exposed
+credentials, API keys, and other sensitive data before they blow up;
+configurable policies decide what to flag, redact, or block.
+
+![MineSweep scanning a repository with a leaked AWS key pair, a GitHub token and a database password](docs/images/scan.png)
+
+## Why MineSweep
+
+- **Tells you what to do, not just what matched.** Every finding comes with a
+  severity, a confidence, a policy action (`block`, `redact`, `warn`) and the
+  concrete fix: where to rotate it and how to get it out of history.
+- **Quiet on things that aren't secrets.** Placeholders (`changeme`,
+  `your-api-key-here`), pinned digests, identifiers and vendor sample keys are
+  recognised from the grammar around them, so a `.env.example` scans clean.
+- **Finds the leak where it actually lives.** `--history` scans every unique
+  blob once and names the commit, author and date that introduced it.
+- **Never becomes the leak.** Reports carry a `sha256:` token instead of the
+  value, in every format, and binary bytes never reach a report.
+- **Honest about coverage.** A scan that couldn't read everything exits `2`
+  instead of claiming the tree is clean.
+- **Drops into what you already run.** SARIF, JSON, GitHub Action, Docker,
+  pre-commit, and Gitleaks TOML configs load as-is.
+
+## Contents
+
+- [Install](#install) · [Quick start](#quick-start) · [Examples](#examples)
+- [Showcases](#showcases): [risk score](#how-the-risk-score-is-computed),
+  [git history](#git-history), [pre-commit](#pre-commit),
+  [suppressions](#suppressing-a-known-finding), [custom rules](#custom-rules),
+  [config trust](#config-trust), [JSON](#json-output), [exit codes](#exit-codes)
+- [Development](#development) · [Behaviour changes](#behaviour-changes-worth-knowing-about)
 
 ## Install
+
+**Homebrew** (macOS and Linux):
 
 ```bash
 brew install hxmbl/tap/minesweep
 ```
-[Latest release and checksums](https://github.com/hxmbl/minesweep/releases/latest)
 
-Or from source:
+**Docker**:
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src ghcr.io/hxmbl/minesweep:latest .
+```
+
+**Prebuilt binaries**: [latest release and checksums](https://github.com/hxmbl/minesweep/releases/latest).
+
+**From source** (Go):
 
 ```bash
 git clone https://github.com/hxmbl/minesweep
@@ -27,11 +70,99 @@ minesweep init                 # write a starter .minesweep.yml
 minesweep explain aws-access-key-id
 ```
 
-Rules, the default policy, and profiles are embedded — it works out of the box. A clean scan prints:
+Rules, the default policy, and profiles are embedded, so it works out of the
+box. A clean scan prints:
 
 ```
 ✓ No live mines found; the sweep is clear.
   Scanned 42 files in 0.8s.
+```
+
+## Examples
+
+Every screenshot below is real output from a throwaway repository with a few
+planted (fake) credentials.
+
+### Placeholders don't count
+
+A `.env.example` full of stand-in values is the file people most often check
+in, and it shouldn't trip the gate:
+
+![A .env.example with placeholder values scans clean](docs/images/clean.png)
+
+### See the evidence, never the secret
+
+`-v` adds the hashed value, the surrounding lines, the score breakdown, and
+whether the content is safe to paste into an AI chat, a CI log, an email or a
+public repo. The secret itself is replaced by a stable `sha256:` token
+everywhere, so the same secret in two places shows the same token.
+
+![Verbose output with score factors, context lines and boundary checks](docs/images/verbose.png)
+
+### Find who introduced it
+
+![History scan attributing a GitHub token to the commit, author and date that added it](docs/images/history.png)
+
+### Gate on confidence, not only severity
+
+`high@90%` blocks only findings that are both high severity and at least 90%
+confident. What it lets through is named on stderr, never dropped silently:
+
+![A confidence-gated scan that reports a finding but exits 0, naming what it did not gate](docs/images/gate.png)
+
+### GitHub Actions
+
+```yaml
+# .github/workflows/secrets.yml
+name: secrets
+on: [push, pull_request]
+
+jobs:
+  minesweep:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0              # needed for --diff and --history
+      - uses: hxmbl/minesweep@v2      # pin an exact tag (e.g. @v2.6.2) for reproducible runs
+        with:
+          args: --fail-on high --no-inline-suppressions .
+          sarif: minesweep.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: minesweep.sarif
+```
+
+The default `args` are `--fail-on high --no-inline-suppressions .`, so nothing
+in the repository can silence its own findings in CI. See
+[docs/docker-action-release.md](docs/docker-action-release.md) for how action
+refs map to image tags.
+
+### Before every commit
+
+```bash
+minesweep install-hooks    # scans staged files on each commit
+```
+
+Or with the [pre-commit](https://pre-commit.com/) framework, see
+[Pre-commit](#pre-commit).
+
+### Pipe it into something else
+
+```bash
+# Every file holding a blocking finding
+minesweep --json . | jq -r '.findings[] | select(.action == "block") | .file' | sort -u
+
+# Only what this branch added
+minesweep --diff --diff-base main .
+
+# Accept what's already triaged; fail only on new leaks
+minesweep --update-baseline --baseline .minesweep-baseline.json .
+minesweep --baseline .minesweep-baseline.json --fail-on high .
 ```
 
 ## Common usage
@@ -70,85 +201,6 @@ Run `minesweep --help` for the full flag list. Exit codes: `0` clean or below
 answer is not trustworthy. See [Exit codes](#exit-codes).
 
 ---
-
-## Behaviour changes worth knowing about
-
-These are intentional and user-visible. Each is documented in detail in the
-section linked from its entry.
-
-- **A bare `# noqa` / `# nosec` / `# noscan` no longer suppresses anything.**
-  Use `# minesweep: ignore` (optionally scoped to rule IDs), or
-  `--no-inline-suppressions` in CI. A suppression that works by accident is
-  indistinguishable from one that is silently failing, and the content under
-  examination should not decide whether it is examined. → [Suppressing a known
-  finding](#suppressing-a-known-finding)
-- **A discovered config can no longer reduce coverage.** `max_file_size_mb`,
-  `max_files`, `max_findings`, `memory_limit_mb`, `max_concurrent_reads`,
-  `no_ignore` and the suppression/baseline/fail-on/policy keys are ignored from an
-  auto-discovered `.minesweep.yml` and reported. Pass `--config` to honour them,
-  or `minesweep trust <path>` — which also works from inside the pre-commit hook,
-  where `--config` cannot be passed.
-  → [Config trust](#config-trust)
-- **Placeholders, pinned digests and names are no longer reported.** `changeme`,
-  `REPLACE_ME`, `your-api-key-here`, `xxxxxxxx`, and `sha256:`-prefixed values
-  are not credentials; neither is an identifier in identifier position. A
-  checked-in `.env.example` went from fourteen findings to none.
-  → [What is not a secret](#what-is-not-a-secret)
-- **Documentation examples and comments are held to a stricter bar, not
-  excluded.** Real credentials pasted into a README are still reported and still
-  block. → [What is not a secret](#what-is-not-a-secret)
-- **One secret now hashes to one token.** A rule that captured a whole
-  assignment reported the assignment rather than the credential, so the same
-  secret produced a different token per rule and the evidence line was redacted
-  past the point of usefulness. `--dangerously-show-secrets` also now works for
-  snippets; it previously redacted them anyway. → [What is never in a
-  report](#what-is-never-in-a-report)
-- **`--fail-on` accepts an optional confidence floor** (`high@60%`). A bare
-  severity is unchanged. → [Gating on confidence as well as
-  severity](#gating-on-confidence-as-well-as-severity)
-- **A suppression entry may name a class**: `tags`, and `file` globs with `**`.
-  → [Suppressing a whole class of findings](#suppressing-a-whole-class-of-findings)
-- **`test_*.py` and `test_*.go` are recognised as test files**, matching the
-  `--include-tests` documentation and the `test_*` convention Django and much of
-  the Go ecosystem use.
-- **`--history` is scoped to the requested target**, matching `--diff` and a
-  single-file `--staged`. → [Git history](#git-history)
-- **`--fail-on` now gates.** It previously also required a non-allow policy
-  action, so `--fail-on low` could not fail on a low-severity finding.
-  → [Exit codes](#exit-codes)
-- **`--max-findings` output is reproducible.** Every file gets a deterministic
-  share instead of racing for a shared pool, so no file is skipped wholesale.
-  On a wide tree a single noisy file can now be truncated at its share.
-  → [`--max-findings` and determinism](#--max-findings-and-determinism)
-- **`--update-baseline` refuses to write from an incomplete scan**, and no longer
-  records findings that were suppressed or dropped.
-- **A single-file target no longer bypasses `--staged`/`--diff`/`--history`.**
-  It used to silently scan the working tree instead of the index.
-- **`install-hooks` will not overwrite a hook it did not install** (use
-  `--force`, which backs the original up), and `uninstall-hooks` refuses to
-  remove anyone else's. → [Pre-commit](#pre-commit)
-- **Binary content never reaches a report.** A finding in a database or bundle
-  now shows a descriptor instead of the file's raw bytes, in every output format.
-  → [What is never in a report](#what-is-never-in-a-report)
-- **Naming a binary file directly exits `2`.** Pointing minesweep at one file
-  that turns out to be binary used to report "no secrets", a risk score of 0 and
-  `safe_to_share: true` — having read none of it.
-  → [Scanning a single file](#scanning-a-single-file)
-- **Non-ASCII and renamed files are scanned in `--staged`/`--diff`.** Git's path
-  quoting previously made a filename like `café-secrets.env` unmatchable, and
-  `--diff-filter=ACM` skipped renames.
-- **UTF-16 files are scanned**, not classified as binary.
-- **An unreadable path is reported and exits `2`**, rather than producing a clean
-  scan with no accounting.
-- **`--rules` accepts a file as well as a directory**, and a path that does not
-  exist is an error instead of a silent fallback to the built-in rules.
-- **The risk score is computed from the evidence, not from the single worst
-  finding.** It used to snap to one of five fixed values based on the highest
-  severity present, so volume, confidence and file exposure did not move it, and
-  a live AWS key could not reach "critical" without an unrelated private key
-  beside it. It is now a continuous 0–100 estimate, and every report can explain
-  it. → [How the risk score is computed](#how-the-risk-score-is-computed)
-
 ---
 
 ## Showcases
@@ -839,6 +891,84 @@ exactly the problem: a suppression or a fixture tuned to `AKIAIOSFODNN7EXAMPLE`
 looks like it is handling a credential *class* when it is handling two literals,
 and a real AWS key in a real file gets the same treatment. `internal/fixtures`
 exists so that distinction does not have to be made by eye.
+
+## Behaviour changes worth knowing about
+
+These are intentional and user-visible. Each is documented in detail in the
+section linked from its entry.
+
+- **A bare `# noqa` / `# nosec` / `# noscan` no longer suppresses anything.**
+  Use `# minesweep: ignore` (optionally scoped to rule IDs), or
+  `--no-inline-suppressions` in CI. A suppression that works by accident is
+  indistinguishable from one that is silently failing, and the content under
+  examination should not decide whether it is examined. → [Suppressing a known
+  finding](#suppressing-a-known-finding)
+- **A discovered config can no longer reduce coverage.** `max_file_size_mb`,
+  `max_files`, `max_findings`, `memory_limit_mb`, `max_concurrent_reads`,
+  `no_ignore` and the suppression/baseline/fail-on/policy keys are ignored from an
+  auto-discovered `.minesweep.yml` and reported. Pass `--config` to honour them,
+  or `minesweep trust <path>` — which also works from inside the pre-commit hook,
+  where `--config` cannot be passed.
+  → [Config trust](#config-trust)
+- **Placeholders, pinned digests and names are no longer reported.** `changeme`,
+  `REPLACE_ME`, `your-api-key-here`, `xxxxxxxx`, and `sha256:`-prefixed values
+  are not credentials; neither is an identifier in identifier position. A
+  checked-in `.env.example` went from fourteen findings to none.
+  → [What is not a secret](#what-is-not-a-secret)
+- **Documentation examples and comments are held to a stricter bar, not
+  excluded.** Real credentials pasted into a README are still reported and still
+  block. → [What is not a secret](#what-is-not-a-secret)
+- **One secret now hashes to one token.** A rule that captured a whole
+  assignment reported the assignment rather than the credential, so the same
+  secret produced a different token per rule and the evidence line was redacted
+  past the point of usefulness. `--dangerously-show-secrets` also now works for
+  snippets; it previously redacted them anyway. → [What is never in a
+  report](#what-is-never-in-a-report)
+- **`--fail-on` accepts an optional confidence floor** (`high@60%`). A bare
+  severity is unchanged. → [Gating on confidence as well as
+  severity](#gating-on-confidence-as-well-as-severity)
+- **A suppression entry may name a class**: `tags`, and `file` globs with `**`.
+  → [Suppressing a whole class of findings](#suppressing-a-whole-class-of-findings)
+- **`test_*.py` and `test_*.go` are recognised as test files**, matching the
+  `--include-tests` documentation and the `test_*` convention Django and much of
+  the Go ecosystem use.
+- **`--history` is scoped to the requested target**, matching `--diff` and a
+  single-file `--staged`. → [Git history](#git-history)
+- **`--fail-on` now gates.** It previously also required a non-allow policy
+  action, so `--fail-on low` could not fail on a low-severity finding.
+  → [Exit codes](#exit-codes)
+- **`--max-findings` output is reproducible.** Every file gets a deterministic
+  share instead of racing for a shared pool, so no file is skipped wholesale.
+  On a wide tree a single noisy file can now be truncated at its share.
+  → [`--max-findings` and determinism](#--max-findings-and-determinism)
+- **`--update-baseline` refuses to write from an incomplete scan**, and no longer
+  records findings that were suppressed or dropped.
+- **A single-file target no longer bypasses `--staged`/`--diff`/`--history`.**
+  It used to silently scan the working tree instead of the index.
+- **`install-hooks` will not overwrite a hook it did not install** (use
+  `--force`, which backs the original up), and `uninstall-hooks` refuses to
+  remove anyone else's. → [Pre-commit](#pre-commit)
+- **Binary content never reaches a report.** A finding in a database or bundle
+  now shows a descriptor instead of the file's raw bytes, in every output format.
+  → [What is never in a report](#what-is-never-in-a-report)
+- **Naming a binary file directly exits `2`.** Pointing minesweep at one file
+  that turns out to be binary used to report "no secrets", a risk score of 0 and
+  `safe_to_share: true` — having read none of it.
+  → [Scanning a single file](#scanning-a-single-file)
+- **Non-ASCII and renamed files are scanned in `--staged`/`--diff`.** Git's path
+  quoting previously made a filename like `café-secrets.env` unmatchable, and
+  `--diff-filter=ACM` skipped renames.
+- **UTF-16 files are scanned**, not classified as binary.
+- **An unreadable path is reported and exits `2`**, rather than producing a clean
+  scan with no accounting.
+- **`--rules` accepts a file as well as a directory**, and a path that does not
+  exist is an error instead of a silent fallback to the built-in rules.
+- **The risk score is computed from the evidence, not from the single worst
+  finding.** It used to snap to one of five fixed values based on the highest
+  severity present, so volume, confidence and file exposure did not move it, and
+  a live AWS key could not reach "critical" without an unrelated private key
+  beside it. It is now a continuous 0–100 estimate, and every report can explain
+  it. → [How the risk score is computed](#how-the-risk-score-is-computed)
 
 ## License
 
