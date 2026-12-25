@@ -704,14 +704,14 @@ func runScan(cmd *cobra.Command, args []string) error {
 		if cfg.HistoryMode {
 			return fmt.Errorf("--watch cannot be combined with --history")
 		}
-		return runWatch(scanPath)
+		return runWatch(scanPath, path)
 	}
 
 	if benchMode {
 		return runBenchmark(scanPath, outputJSON, benchRuns)
 	}
 
-	code, err := scanAndReport(scanPath)
+	code, err := scanAndReport(scanPath, path)
 	if err != nil {
 		return err
 	}
@@ -721,7 +721,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runWatch(scanPath string) error {
+func runWatch(scanPath, target string) error {
 	if cfg.Verbose {
 		fmt.Fprintf(os.Stderr, "minesweep: watching for changes in %s (interval: %v)\n", scanPath, watchInterval)
 	}
@@ -731,7 +731,7 @@ func runWatch(scanPath string) error {
 		fmt.Fprintf(os.Stderr, "\nminesweep: rescanning due to changes...\n")
 		// Deliberately ignore the exit code here: findings during watch mode
 		// are reported, but must not terminate the watcher.
-		if _, err := scanAndReport(scanPath); err != nil {
+		if _, err := scanAndReport(scanPath, target); err != nil {
 			fmt.Fprintf(os.Stderr, "minesweep: scan error: %v\n", err)
 		}
 	})
@@ -760,7 +760,7 @@ func displayVersion() string {
 // scanAndReport runs a scan and renders the result. It returns the process
 // exit code (0 = clean, 1 = findings at or above --fail-on) but never exits
 // itself, so callers such as watch mode can keep running.
-func scanAndReport(scanPath string) (int, error) {
+func scanAndReport(scanPath, target string) (int, error) {
 	eng, err := engine.New(cfg)
 	if err != nil {
 		return 0, fmt.Errorf("init engine: %w", err)
@@ -816,7 +816,7 @@ func scanAndReport(scanPath string) (int, error) {
 		opts := report.TextOptions{
 			Verbose:       cfg.Verbose,
 			Color:         report.ParseColorMode(colorMode),
-			Hints:         nextStepHints(scanPath, reportData),
+			Hints:         nextStepHints(scanPath, target, reportData),
 			Snippets:      showSnippets,
 			ShowRawValues: cfg.DangerouslyShowSecrets,
 		}
@@ -880,15 +880,17 @@ func formatConfidence(c float64) string {
 }
 
 // nextStepHints suggests beginner-friendly follow-up commands based on the
-// scan result and repo state.
-func nextStepHints(scanPath string, data *findings.RiskReport) []string {
+// scan result and repo state. target is the path as the user typed it, so a
+// suggested command re-runs the same scan rather than widening it to ".".
+func nextStepHints(scanPath, target string, data *findings.RiskReport) []string {
 	var hints []string
+	t := shellQuoteTarget(target)
 
 	hasFindings := data != nil && len(data.Findings) > 0
 	baselineConfigured := cfg.BaselineFile != "" && !cfg.UpdateBaseline
 
 	if hasFindings && !baselineConfigured {
-		hints = append(hints, "Already aware of these? Silence them with:\n      minesweep --update-baseline --baseline .minesweep-baseline.json .")
+		hints = append(hints, "Already aware of these? Silence them with:\n      minesweep --update-baseline --baseline .minesweep-baseline.json "+t)
 	}
 
 	top := git.TopLevel(scanPath)
@@ -897,19 +899,35 @@ func nextStepHints(scanPath string, data *findings.RiskReport) []string {
 	}
 
 	if !cfg.Verbose && !cfg.DangerouslyShowSecrets {
-		hints = append(hints, "Inspect suspected mines and context:\n      minesweep -v .\n    Reveal raw secret values only when needed:\n      minesweep -v --dangerously-show-secrets .")
+		hints = append(hints, "Inspect suspected mines and context:\n      minesweep -v "+t+"\n    Reveal raw secret values only when needed:\n      minesweep -v --dangerously-show-secrets "+t)
 	} else if cfg.Verbose && !cfg.DangerouslyShowSecrets {
-		hints = append(hints, "Reveal raw secret values only when needed:\n      minesweep -v --dangerously-show-secrets .")
+		hints = append(hints, "Reveal raw secret values only when needed:\n      minesweep -v --dangerously-show-secrets "+t)
 	}
 
 	if hasFindings && !showSnippets && len(hints) < 3 {
-		hints = append(hints, "Show code snippets with censored values:\n      minesweep --snippets .")
+		hints = append(hints, "Show code snippets with censored values:\n      minesweep --snippets "+t)
 	}
 
 	if len(hints) > 3 {
 		hints = hints[:3]
 	}
 	return hints
+}
+
+// shellQuoteTarget renders a scan target for a suggested command line. An
+// empty target means the current directory. Anything outside a conservative
+// safe set is single-quoted so the hint can be pasted as-is.
+func shellQuoteTarget(target string) string {
+	if target == "" {
+		return "."
+	}
+	for _, r := range target {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("._-/+=:@,", r)) {
+			return "'" + strings.ReplaceAll(target, "'", `'\''`) + "'"
+		}
+	}
+	return target
 }
 
 // hasPreCommitHook reports whether minesweep's pre-commit hook is installed.

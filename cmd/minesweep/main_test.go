@@ -103,7 +103,7 @@ func TestNextStepHints(t *testing.T) {
 	cfg = engine.Config{}
 	report := &findings.RiskReport{Findings: []findings.Finding{{Severity: findings.SeverityHigh}}}
 
-	hints := nextStepHints(t.TempDir(), report)
+	hints := nextStepHints(t.TempDir(), ".", report)
 	joined := strings.Join(hints, "\n")
 	if !strings.Contains(joined, "--update-baseline") {
 		t.Errorf("expected baseline hint for unbaselined findings, got: %s", joined)
@@ -113,10 +113,39 @@ func TestNextStepHints(t *testing.T) {
 	}
 
 	clean := &findings.RiskReport{}
-	hints = nextStepHints(t.TempDir(), clean)
+	hints = nextStepHints(t.TempDir(), ".", clean)
 	for _, h := range hints {
 		if strings.Contains(h, "--update-baseline") {
 			t.Error("clean scan should not suggest baselining")
+		}
+	}
+}
+
+func TestNextStepHintsKeepTheTarget(t *testing.T) {
+	cfg = engine.Config{}
+	report := &findings.RiskReport{Findings: []findings.Finding{{Severity: findings.SeverityHigh}}}
+
+	joined := strings.Join(nextStepHints(t.TempDir(), "config/", report), "\n")
+	if !strings.Contains(joined, "minesweep -v config/") {
+		t.Errorf("verbose hint should re-run the same target, got: %s", joined)
+	}
+	if strings.Contains(joined, "minesweep -v .") {
+		t.Errorf("hint widened the scan to the current directory: %s", joined)
+	}
+}
+
+func TestShellQuoteTarget(t *testing.T) {
+	cases := map[string]string{
+		"":           ".",
+		".":          ".",
+		"config/":    "config/",
+		"my dir":     "'my dir'",
+		"it's":       `'it'\''s'`,
+		"a;rm -rf /": "'a;rm -rf /'",
+	}
+	for in, want := range cases {
+		if got := shellQuoteTarget(in); got != want {
+			t.Errorf("shellQuoteTarget(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
