@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,7 @@ func gitCmd(root string, args ...string) *exec.Cmd {
 	// repository data arrives via stdout parsing and is never an argument.
 	cmd := exec.Command("git", args...) //nolint:gosec // see comment above
 	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd
 }
 
@@ -86,8 +88,14 @@ func ListHistoryObjects(root string) ([]HistoryObject, error) {
 			continue
 		}
 		objType, size, err := checker.Check(sha)
-		if err != nil || objType != "blob" {
-			continue // commits and trees have no content to scan
+		if err != nil {
+			return nil, fmt.Errorf("check history object %s: %w", sha, err)
+		}
+		if objType == "missing" {
+			return nil, fmt.Errorf("required history object %s is not available locally", sha)
+		}
+		if objType != "blob" {
+			continue
 		}
 		objects = append(objects, HistoryObject{SHA: sha, Path: path, Size: size})
 	}
@@ -100,6 +108,69 @@ func ListHistoryObjects(root string) ([]HistoryObject, error) {
 		return nil, fmt.Errorf("git rev-list: %w", err)
 	}
 	return objects, nil
+}
+
+// ListResidualBlobs lists local blobs whose object IDs were not in the
+// reachable-history walk. No path or originating commit is inferred.
+func ListResidualBlobs(root string, reachable []HistoryObject) ([]HistoryObject, error) {
+	// Batch-all-objects also enumerates alternates. Refuse shared object pools
+	// because they may contain data unrelated to the repository requested.
+	if os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES") != "" {
+		return nil, fmt.Errorf("object sweep does not support alternate Git object directories")
+	}
+	altPath, err := gitCmd(root, "rev-parse", "--path-format=absolute", "--git-path", "objects/info/alternates").Output()
+	if err != nil {
+		return nil, fmt.Errorf("locate Git alternates: %w", err)
+	}
+	_, err = os.Stat(strings.TrimSuffix(string(altPath), "\n"))
+	if err == nil {
+		return nil, fmt.Errorf("object sweep does not support alternate Git object directories")
+	}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("check Git alternates: %w", err)
+	}
+	known := make(map[string]bool, len(reachable))
+	for _, obj := range reachable {
+		known[obj.SHA] = true
+	}
+	cmd := gitCmd(root, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("list local Git objects: %w", err)
+	}
+	var residual []HistoryObject
+	scanner := bufio.NewScanner(stdout)
+	var parseErr error
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 3 || !ValidSHA(fields[0]) {
+			parseErr = fmt.Errorf("invalid record while listing local Git objects")
+			continue
+		}
+		if fields[1] != "blob" || known[fields[0]] {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			parseErr = fmt.Errorf("invalid size while listing local Git objects")
+			continue
+		}
+		residual = append(residual, HistoryObject{SHA: fields[0], Size: size})
+	}
+	scanErr := scanner.Err()
+	if scanErr != nil {
+		_ = stdout.Close()
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("list local Git objects: %w", err)
+	}
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	return residual, parseErr
 }
 
 // batchChecker wraps `git cat-file --batch-check`, answering type/size

@@ -35,13 +35,16 @@ jobs:
       # and reused.
       - name: Scan
         id: scan
+        env:
+          SCAN_EVENT: ${{ github.event_name }}
+          SCAN_BASE_REF: ${{ github.base_ref }}
         run: |
           set +e
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ./minesweep --diff --diff-base "${{ github.base_ref }}" --fail-on high \
+          if [ "$SCAN_EVENT" = "pull_request" ]; then
+            ./minesweep --diff --diff-base "$SCAN_BASE_REF" --fail-on high --no-inline-suppressions \
               --sarif --no-pager . > results.sarif
           else
-            ./minesweep --fail-on high --sarif --no-pager . > results.sarif
+            ./minesweep --fail-on high --no-inline-suppressions --sarif --no-pager . > results.sarif
           fi
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           # Always succeed: the exit code is the verdict and is enforced by the

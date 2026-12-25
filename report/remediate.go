@@ -29,7 +29,7 @@ var ruleRemediations = map[string]string{
 	"pgp-private-key":            "Treat this key as compromised: revoke it on a public keyserver if published, generate a replacement, and purge git history.",
 	"generic-rsa-private-key":    "Generate a new RSA key pair, securely delete the exposed one everywhere (including git history), and update anything that trusted it.",
 	"generic-pkcs8-key":          "Generate a new key pair, securely delete the exposed PKCS#8 key everywhere (including git history), and re-deploy the replacement.",
-	"generic-pem-certificate":    "Check whether this PEM block contains a private key rather than just a certificate; if so, rotate the key pair.",
+	"generic-pem-certificate":    "Confirm this certificate is intended for distribution. Certificate data does not contain a private key.",
 	"jwt-encoded":                "Treat this JWT as compromised until it expires. Shorten its remaining lifetime where possible and investigate how it leaked.",
 	"jwt-bearer":                 "Treat this bearer token as compromised until it expires. Rotate the credentials behind it if the token is long-lived.",
 	"jwt-standalone":             "Verify whether this is a real token or sample data. Real tokens grant access until expiry - shorten lifetime and re-issue.",

@@ -20,7 +20,7 @@ var flagSections = []flagSection{
 	},
 	{
 		title: "Git & CI",
-		flags: []string{"diff", "diff-base", "staged", "history", "annotations", "baseline", "update-baseline", "suppress"},
+		flags: []string{"diff", "diff-base", "staged", "history", "include-residual-objects", "annotations", "baseline", "update-baseline", "suppress"},
 	},
 	{
 		title: "Filtering",
@@ -75,7 +75,7 @@ func renderGroupedHelp(cmd *cobra.Command) string {
 	if c := cmd.Commands(); len(c) > 0 {
 		b.WriteString("\nUse \"minesweep <command> --help\" for more information about a command.\n")
 	}
-	b.WriteString("\nDocumentation: https://github.com/minesweep/minesweep#readme\n")
+	b.WriteString("\nDocumentation: https://github.com/hxmbl/minesweep#readme\n")
 
 	return b.String()
 }
