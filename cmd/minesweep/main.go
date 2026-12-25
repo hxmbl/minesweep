@@ -884,7 +884,10 @@ func formatConfidence(c float64) string {
 // suggested command re-runs the same scan rather than widening it to ".".
 func nextStepHints(scanPath, target string, data *findings.RiskReport) []string {
 	var hints []string
-	t := shellQuoteTarget(target)
+	// The separator keeps flag-like paths and subcommand names in the target
+	// position instead of letting the root command parse them as options or
+	// dispatch to a subcommand.
+	t := "-- " + shellQuoteTarget(target)
 
 	hasFindings := data != nil && len(data.Findings) > 0
 	baselineConfigured := cfg.BaselineFile != "" && !cfg.UpdateBaseline

@@ -126,11 +126,26 @@ func TestNextStepHintsKeepTheTarget(t *testing.T) {
 	report := &findings.RiskReport{Findings: []findings.Finding{{Severity: findings.SeverityHigh}}}
 
 	joined := strings.Join(nextStepHints(t.TempDir(), "config/", report), "\n")
-	if !strings.Contains(joined, "minesweep -v config/") {
+	if !strings.Contains(joined, "minesweep -v -- config/") {
 		t.Errorf("verbose hint should re-run the same target, got: %s", joined)
 	}
 	if strings.Contains(joined, "minesweep -v .") {
 		t.Errorf("hint widened the scan to the current directory: %s", joined)
+	}
+}
+
+func TestNextStepHintsSeparateTargetFromFlagsAndSubcommands(t *testing.T) {
+	cfg = engine.Config{}
+	report := &findings.RiskReport{Findings: []findings.Finding{{Severity: findings.SeverityHigh}}}
+
+	for _, target := range []string{"-v", "install-hooks"} {
+		joined := strings.Join(nextStepHints(t.TempDir(), target, report), "\n")
+		if !strings.Contains(joined, "minesweep -v -- "+target) {
+			t.Errorf("verbose hint should separate target %q from flags, got: %s", target, joined)
+		}
+		if !strings.Contains(joined, "minesweep --snippets -- "+target) {
+			t.Errorf("snippet hint should separate target %q from subcommands, got: %s", target, joined)
+		}
 	}
 }
 
