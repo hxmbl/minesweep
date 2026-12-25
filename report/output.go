@@ -21,6 +21,9 @@ type TextOptions struct {
 	Color    ColorMode
 	Hints    []string
 	Snippets bool
+	// PathPrefix is applied to finding paths only while rendering terminal
+	// output. It does not alter the finding or any machine-readable report.
+	PathPrefix string
 	// ShowRawValues records that the caller passed --dangerously-show-secrets,
 	// so report.CensorReport was skipped and the values below are real. The
 	// legend depends on it: announcing "value hidden" while printing the value
@@ -229,7 +232,8 @@ func writeFinding(tw *textWriter, p palette, opts TextOptions, f findings.Findin
 	action := actionLabel(p, f.Action)
 	conf := fmt.Sprintf("%.0f%%", f.Confidence*findings.ConfidenceScale)
 	tw.writefmt("  %s %s\n", action, p.bold(SanitizeTerminal(f.Type)))
-	loc := fmt.Sprintf("%s:%d · %s confident", SanitizeTerminalInline(f.File), f.Line, conf)
+	displayFile := DisplayFindingPath(opts.PathPrefix, f.File)
+	loc := fmt.Sprintf("%s:%d · %s confident", SanitizeTerminalInline(displayFile), f.Line, conf)
 	if len(f.Commit) >= 7 {
 		loc += fmt.Sprintf(" · commit %s", shortHash(f.Commit))
 	}

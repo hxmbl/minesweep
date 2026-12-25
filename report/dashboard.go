@@ -24,6 +24,9 @@ type Dashboard struct {
 	TotalHits   int
 	TotalFiles  int
 	SeverityMap map[findings.Severity]int
+	// PathPrefix is applied to file names only while rendering the dashboard.
+	// The dashboard's underlying findings keep their engine paths.
+	PathPrefix string
 }
 
 func GenerateDashboard(data *findings.RiskReport) *Dashboard {
@@ -187,7 +190,7 @@ func WriteDashboard(w io.Writer, d *Dashboard, verbose bool) error {
 			}
 			fileList := make([]string, 0, len(stats.Files))
 			for f := range stats.Files {
-				fileList = append(fileList, SanitizeTerminalInline(f))
+				fileList = append(fileList, SanitizeTerminalInline(DisplayFindingPath(d.PathPrefix, f)))
 			}
 			// Sorted so the file list is reproducible; map iteration order was
 			// not, so the dashboard differed between identical scans.
