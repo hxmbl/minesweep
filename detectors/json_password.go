@@ -27,7 +27,10 @@ type JSONPasswordDetector struct{}
 func (JSONPasswordDetector) Name() string { return "json-password" }
 
 func (JSONPasswordDetector) Detect(f *filesystem.File) []findings.Finding {
-	if f.IsBinary || (!f.UnattributedObject && !strings.EqualFold(filepath.Ext(f.MatchPath()), ".json")) {
+	// Normal filesystem scans are restricted to .json files. History blobs
+	// keep only a representative name (OriginalPath), which may not be the
+	// .json path that holds the credential, so gate those on structure instead.
+	if f.IsBinary || (!f.UnattributedObject && f.OriginalPath == "" && !strings.EqualFold(filepath.Ext(f.MatchPath()), ".json")) {
 		return nil
 	}
 	content, err := f.GetContent()

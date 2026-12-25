@@ -199,13 +199,17 @@ func baselineMatches(findings []Finding, baseline *Baseline) ([]bool, map[string
 	}
 
 	for i, f := range findings {
-		if f.Value == "" {
+		if f.Value == "" || suppressed[i] {
 			continue
 		}
 		for _, hash := range []string{FindingHash(f), legacyFindingHash(f)} {
+			if matched[hash] {
+				continue
+			}
 			if entry, ok := baseline.Findings[hash]; ok && !valueLess(hash, entry) {
 				suppressed[i] = true
 				matched[hash] = true
+				break
 			}
 		}
 	}

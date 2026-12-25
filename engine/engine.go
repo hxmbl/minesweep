@@ -1478,6 +1478,10 @@ func (e *Engine) detect(file *filesystem.File, budget int) []findings.Finding {
 //     megabytes.
 func attachEvidence(file *filesystem.File, fs []findings.Finding) {
 	if file.WithholdEvidence {
+		for i := range fs {
+			fs[i].Context = ""
+			fs[i].SourceLine = ""
+		}
 		return
 	}
 	if len(fs) == 0 {

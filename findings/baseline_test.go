@@ -346,6 +346,19 @@ func TestFilterNewFindingsSurvivesLineShiftLegacyBaseline(t *testing.T) {
 	}
 }
 
+func TestFilterNewFindingsExactMatchCountsOccurrences(t *testing.T) {
+	original := Finding{File: "settings.json", Line: 1, Column: 10, Value: "same_key", RuleID: "json-password"}
+	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}
+	UpdateBaseline(b, []Finding{original})
+
+	second := original
+	second.Column = 40
+	got := FilterNewFindings([]Finding{original, second}, b)
+	if len(got) != 1 || got[0].Column != 40 {
+		t.Fatalf("one baselined occurrence should cover one exact-match finding, got %+v", got)
+	}
+}
+
 func TestFilterNewFindingsShiftedMatchCountsOccurrences(t *testing.T) {
 	original := Finding{File: "a.env", Line: 10, Value: "same_key", RuleID: "aws-key"}
 	b := &Baseline{Version: "1", Findings: make(map[string]BaselineEntry)}

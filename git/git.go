@@ -100,7 +100,7 @@ func GetDiffFiles(root string, baseBranch string) ([]string, error) {
 				return nil, fmt.Errorf("git merge-base returned an invalid object ID")
 			}
 			// Include type changes and renames, but not deleted paths.
-			cmd := nameListCommand(top, "diff", "--name-only", "-z", "--diff-filter=ACMRT", sha, "HEAD")
+			cmd := nameListCommand(top, "diff", "--name-only", "-z", "--diff-filter=ACMRT", sha, "HEAD", "--")
 			out, err := cmd.Output()
 			if err != nil {
 				return nil, fmt.Errorf("git diff --name-only %q: %w", baseRef, err)

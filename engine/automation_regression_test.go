@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -89,6 +90,42 @@ func TestJSONPasswordsAreStructuredAndEvidenceIsRedacted(t *testing.T) {
 		if strings.Contains(string(out), secret) {
 			t.Fatal("report retained cleartext JSON evidence")
 		}
+	}
+}
+
+func TestWithheldJSONClearsDetectorEvidence(t *testing.T) {
+	// A valid JSON file triggers evidence withholding. A base64-encoded AWS key
+	// on that same physical line makes the base64 detector attach an uncapped
+	// SourceLine/Context; a plaintext secret past byte 512 must not survive.
+	aws := "AKIAZ7KLMNPQ3RT5XYWW"
+	b64 := base64.StdEncoding.EncodeToString([]byte(aws))
+	plain := "password=SuperSecretBeyondLimit"
+	line := `{"token":"` + b64 + `","pad":"` + strings.Repeat("A", 600) + `","note":"` + plain + `"}`
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeFixture(t, path, line)
+
+	eng, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := eng.Run(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) == 0 {
+		t.Fatal("expected at least one finding")
+	}
+	for _, f := range rep.Findings {
+		if f.SourceLine != "" || f.Context != "" {
+			t.Fatalf("withheld JSON leaked evidence for %s: source=%q context=%q", f.RuleID, f.SourceLine, f.Context)
+		}
+	}
+	out, err := json.Marshal(report.CensorReport(rep))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), plain) {
+		t.Fatal("report retained plaintext from withheld JSON line")
 	}
 }
 
