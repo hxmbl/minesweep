@@ -2,9 +2,9 @@ name: Docker
 
 # ghcr.io/hxmbl/minesweep for linux/amd64 and linux/arm64, used by action.yml.
 #
-# - A release tag (vX.Y.Z) pushes `vX.Y.Z`, `vX.Y`, `vX` and, unless it is a
-#   pre-release, `latest`. Tags are pushed by hand, so the push event fires here
-#   (GoReleaser's release, made with GITHUB_TOKEN, would fire no `release` event).
+# - A release tag (vX.Y.Z) pushes `vX.Y.Z`, `vX.Y`, and `vX`. Only the newest
+#   stable release tag by version pushes `latest`. Tags are pushed by hand, so
+#   this uses the push event (GoReleaser's GITHUB_TOKEN would not fire `release`).
 # - A pull request that touches the image builds it and smoke-tests it, pushing nothing.
 on:
   push:
@@ -126,6 +126,11 @@ jobs:
   publish:
     name: Build (amd64, arm64)
     needs: [meta, smoke]
+    # Serialize stable publishers so an earlier eligibility check cannot race a
+    # newer stable push. Queue rebuilds rather than replacing pending ones.
+    concurrency:
+      group: docker-publish-${{ needs.meta.outputs.stable == 'true' && 'stable' || github.event.pull_request.number || needs.meta.outputs.tag || github.run_id }}
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -152,6 +157,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check whether to publish latest
+        id: latest
+        if: needs.meta.outputs.stable == 'true'
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The tag-push workflow can run before GoReleaser creates the GitHub
+          # Release. Read live remote tags rather than the release API or checkout.
+          if ! REFS=$(git ls-remote --exit-code --tags --refs --sort=-version:refname origin 'v*'); then
+            echo "::warning::Could not read release tags; publishing without latest."
+            exit 0
+          fi
+          NEWEST=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }' <<< "$REFS")
+          if [[ "$NEWEST" == "refs/tags/$TAG" ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Tags and labels
         id: tags
         uses: docker/metadata-action@v5
@@ -162,7 +185,7 @@ jobs:
             type=semver,pattern=v{{version}},value=${{ needs.meta.outputs.tag }},enable=${{ needs.meta.outputs.tag != '' }}
             type=semver,pattern=v{{major}}.{{minor}},value=${{ needs.meta.outputs.tag }},enable=${{ needs.meta.outputs.tag != '' }}
             type=semver,pattern=v{{major}},value=${{ needs.meta.outputs.tag }},enable=${{ needs.meta.outputs.stable == 'true' }}
-            type=raw,value=latest,enable=${{ needs.meta.outputs.stable == 'true' }}
+            type=raw,value=latest,enable=${{ steps.latest.outputs.enabled == 'true' }}
             type=ref,event=pr
 
       - name: Build${{ needs.meta.outputs.push == 'true' && ' and push' || '' }}
