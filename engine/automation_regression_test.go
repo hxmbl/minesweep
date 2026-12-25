@@ -162,7 +162,7 @@ func TestShallowHistoryAndDiffBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := diff.Run(clone)
-	if err != nil || rep.Incomplete || !(containsRule(rep, "ssh-private-key") || containsRule(rep, "google-oauth-private-key")) {
+	if err != nil || rep.Incomplete || (!containsRule(rep, "ssh-private-key") && !containsRule(rep, "google-oauth-private-key")) {
 		t.Fatalf("full HEAD fallback: %+v %v", rep, err)
 	}
 	history, err := New(Config{HistoryMode: true})
