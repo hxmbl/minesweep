@@ -194,8 +194,6 @@ func GetStagedFiles(root string) ([]string, error) {
 	return parseDiffRawBlobPaths(out), nil
 }
 
-
-
 // parseDiffRawBlobPaths extracts destination file paths from `git diff --raw -z`
 // output, excluding gitlinks (mode 160000). For renames/copies the destination
 // (new) path is returned.
