@@ -47,6 +47,24 @@ rules:
       # `project: project.clone()` was reported as the project ID "project".
       # Greedy values still backtrack to shorter IDs, but only when a delimiter
       # actually follows them. (STRM-773.)
-      - regex: '\b(?i:(?:gcp_project|google_project|project))\b[ \t]*[:=][ \t]*["\x27]?([a-z][a-z0-9\-]{4,28}[a-z0-9])(?:["\x27]|[\s,;}\])]|$)'
+      #
+      # The delimiter bound alone still accepted ordinary code and prose: a bare
+      # `project` key is an English word and a Rust identifier, so chaos-control
+      # reported `"this project: default (Ask all)"` (value "default") and
+      # `let project = context` (value "context"). Shape is the only honest
+      # signal left, so the rule now splits on it:
+      #
+      #   * a quoted value is a configured value wherever it appears;
+      #   * an unquoted value only counts when the assignment is a whole config
+      #     line (`project: id`, `export PROJECT=id`, `- project: id`, trailing
+      #     comment allowed), the only place a bare word is a value rather than
+      #     prose or an identifier.
+      #
+      # The two branches are mutually exclusive at the quote after `[:=]`, so a
+      # value is still reported once. (chaos-control #224.)
+      - regex: '\b(?i:(?:gcp_project|google_project|project))\b[ \t]*[:=][ \t]*["\x27]([a-z][a-z0-9\-]{4,28}[a-z0-9])["\x27]'
+        confidence: 0.60
+        capture_group: 1
+      - regex: '(?m)^[ \t]*(?:[-*][ \t]+)?(?:export[ \t]+)?(?i:(?:gcp_project|google_project|project))\b[ \t]*[:=][ \t]*([a-z][a-z0-9\-]{4,28}[a-z0-9])[ \t]*\r?(?:#.*)?$'
         confidence: 0.60
         capture_group: 1

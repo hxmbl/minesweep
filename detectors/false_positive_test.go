@@ -191,3 +191,58 @@ func TestUnquotedProjectAssignmentIsStillGCPProjectID(t *testing.T) {
 		t.Fatal("unquoted YAML project ID must still be flagged as gcp-project-id")
 	}
 }
+
+// chaos-control #224: the delimiter bound above still accepted ordinary code
+// and prose, because a bare `project` key is an English word and a Rust
+// identifier. Both lines below are real code from that pull request, and both
+// were reported as GCP project IDs ("default", "context") on every run.
+func TestProjectKeyInProseIsNotGCPProjectID(t *testing.T) {
+	body := "                None => \"this project: default (Ask all)\".to_string(),\n"
+
+	for _, f := range scanText(t, "pane_host.rs", body) {
+		if f.RuleID == "gcp-project-id" {
+			t.Fatalf("UI string flagged as gcp-project-id: %+v", f)
+		}
+	}
+}
+
+func TestRustProjectBindingIsNotGCPProjectID(t *testing.T) {
+	body := "        let project = context\n" +
+		"            .get(\"project\")\n" +
+		"            .and_then(|v| v.as_str())\n"
+
+	for _, f := range scanText(t, "host.rs", body) {
+		if f.RuleID == "gcp-project-id" {
+			t.Fatalf("Rust binding flagged as gcp-project-id: %+v", f)
+		}
+	}
+}
+
+// The structural split must not cost coverage. These are the shapes a project
+// ID is actually written in: quoted anywhere, or bare as a whole config line.
+func TestConfiguredProjectIDShapesAreStillGCPProjectID(t *testing.T) {
+	cases := map[string]string{
+		"app.py":    "project = \"my-gcp-project-1\"\n",
+		"conf.toml": "project = 'acme-prod-2f3a'\n",
+		"app.yaml":  "project: my-gcp-project-1\n",
+		"nested.yaml": "services:\n" +
+			"  gcp:\n" +
+			"    project: my-gcp-project-1\n",
+		"list.yaml":  "projects:\n  - project: my-gcp-project-1\n",
+		"config.ini": "project = my-gcp-project-1\n",
+		"deploy.sh":  "export PROJECT=my-gcp-project-1\n",
+		"comment.tf": "project = \"my-gcp-project-1\" # gcp\n",
+	}
+
+	for name, body := range cases {
+		found := false
+		for _, f := range scanText(t, name, body) {
+			if f.RuleID == "gcp-project-id" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: configured project ID not flagged as gcp-project-id", name)
+		}
+	}
+}
