@@ -684,8 +684,12 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("get working directory: %w", err)
 	}
 
-	if cfg.RulesDir != "" && !filepath.IsAbs(cfg.RulesDir) {
-		cfg.RulesDir = filepath.Join(wd, cfg.RulesDir)
+	explicitRules := cmd.Flags().Changed("rules")
+	resolvedRules, disableDefaultRules, rulesWarning := resolveRulesDir(cfg.RulesDir, wd, explicitRules)
+	cfg.RulesDir = resolvedRules
+	cfg.DisableDefaultRulesDir = disableDefaultRules
+	if rulesWarning != "" {
+		fmt.Fprint(os.Stderr, rulesWarning)
 	}
 	if cfg.PolicyFile != "" && !filepath.IsAbs(cfg.PolicyFile) {
 		cfg.PolicyFile = filepath.Join(wd, cfg.PolicyFile)
@@ -719,6 +723,34 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return &exitCodeError{code: code}
 	}
 	return nil
+}
+
+func resolveRulesDir(cfgRulesDir, wd string, explicitRules bool) (resolved string, disableDefault bool, warning string) {
+	rulesDir := cfgRulesDir
+	if rulesDir != "" && !filepath.IsAbs(rulesDir) {
+		rulesDir = filepath.Join(wd, rulesDir)
+	}
+	if explicitRules || rulesDir != filepath.Join(wd, "rules") {
+		return rulesDir, false, ""
+	}
+	// A rules/ directory in the scanned tree is untrusted input, like a
+	// discovered .minesweep.yml: it can redefine built-in rule IDs and
+	// silently disable detection (STRM-1042). Honour it only when the
+	// working directory is in the trust list (minesweep trust .).
+	if trusted, _ := config.IsTrustedWithReason(wd); trusted {
+		return rulesDir, false, ""
+	}
+	info, err := os.Stat(rulesDir)
+	if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
+		return rulesDir, false, ""
+	}
+	warning = fmt.Sprintf(
+		"minesweep: warning: ignoring rules directory %q from untrusted scan target\n"+
+			"  A committed rules/ can override or suppress built-in detection rules.\n"+
+			"  Pass --rules %s to use it intentionally, or run:\n"+
+			"    minesweep trust %s\n",
+		rulesDir, rulesDir, wd)
+	return "", true, warning
 }
 
 func runWatch(scanPath, target string) error {
