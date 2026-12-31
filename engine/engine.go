@@ -65,7 +65,11 @@ const (
 )
 
 type Config struct {
-	RulesDir                 string
+	RulesDir string
+	// DisableDefaultRulesDir prevents the empty-RulesDir fallback to "rules".
+	// Use this when a caller intentionally declines an untrusted discovered
+	// rules directory and wants embedded rules only (STRM-1042).
+	DisableDefaultRulesDir   bool
 	ProfilesDir              string
 	PolicyDir                string
 	Profile                  string
@@ -266,7 +270,7 @@ func (e *Engine) getSkipStats() *filesystem.WalkStats {
 }
 
 func New(cfg Config) (*Engine, error) {
-	if cfg.RulesDir == "" {
+	if cfg.RulesDir == "" && !cfg.DisableDefaultRulesDir {
 		cfg.RulesDir = "rules"
 	}
 	if cfg.ProfilesDir == "" {
