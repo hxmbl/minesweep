@@ -59,6 +59,9 @@ const (
 	// scan binaries are expected, are already reported as a per-cause skip, and
 	// flagging every repo containing a PNG would make exit 2 meaningless.
 	ReasonBinaryTarget = "the named target is binary; its contents were not inspected and it may be unsafe"
+	// ReasonIgnoreExcludedAll: ignore files excluded every candidate, so the
+	// scan looked at nothing (STRM-1043).
+	ReasonIgnoreExcludedAll = "ignore files excluded every candidate; nothing was scanned"
 )
 
 type Config struct {
@@ -788,6 +791,11 @@ func (e *Engine) Run(path string) (*findings.RiskReport, error) {
 		}
 		if st := e.getSkipStats(); st != nil {
 			rep.SkippedBy = st.Summary()
+		}
+		if st := e.getSkipStats(); st != nil && rep.FilesScanned == 0 && st.SkippedIgnore > 0 {
+			e.noteIncomplete(ReasonIgnoreExcludedAll)
+			rep.IncompleteReasons = e.incomplete()
+			rep.Incomplete = true
 		}
 	}
 	return rep, err
